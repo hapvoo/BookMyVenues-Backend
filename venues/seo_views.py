@@ -9,6 +9,7 @@ LIVE venues by their stable slug (unit siblings — a single court or screen
 — are reached through their venue, so they are left out) and LIVE events.
 Cached for an hour.
 """
+from collections import Counter
 from xml.sax.saxutils import escape
 
 from django.conf import settings
@@ -20,6 +21,8 @@ from django.views.decorators.cache import cache_page
 from events.models import Event
 
 from .models import Listing
+from .places import display_place
+from .taxonomy import category_group, sub_categories_for
 
 STATIC_PAGES = (
     ('/home', 'daily', '1.0'),
@@ -30,6 +33,25 @@ STATIC_PAGES = (
     ('/terms-and-conditions', 'yearly', '0.1'),
     ('/cancellation-refund-policy', 'yearly', '0.1'),
 )
+
+# Only categories with enough live parent venues to offer a comparison.
+VENUE_CATEGORY_PAGES = ('celebrate', 'sports')
+# Matches the curated guide in the customer site's boxCricketDiscovery.js.
+BOX_CRICKET_GUIDE = '/discover/box-cricket-warangal-hanamkonda'
+BOX_CRICKET_SLUGS = {
+    'lazy-bear-sports-and-dine-in',
+    'strike-nets',
+    'tvvs-game-zone',
+}
+
+
+def _is_box_cricket_guide_venue(listing, record, category):
+    if listing.slug not in BOX_CRICKET_SLUGS:
+        return False
+    city = record.get('city') or str(record.get('location') or '').rsplit(',', 1)[-1]
+    if display_place(str(city).strip()).casefold() not in {'warangal', 'hanamkonda'}:
+        return False
+    return category.casefold() == 'box cricket' or 'Box Cricket' in sub_categories_for(listing)
 
 
 def site_url():
@@ -48,14 +70,28 @@ def _url(loc, lastmod=None, changefreq='weekly', priority='0.6'):
 def sitemap_xml():
     base = site_url()
     urls = [_url(base + path, None, freq, prio) for path, freq, prio in STATIC_PAGES]
-    for slug, record, updated in (
+    category_counts = Counter()
+    box_cricket_count = 0
+    for listing in (
         Listing.objects.filter(status=Listing.Status.LIVE).exclude(slug='')
-        .order_by('slug').values_list('slug', 'record', 'updated_at')
+        .order_by('slug').only('slug', 'record', 'category', 'updated_at').iterator()
     ):
-        detail = (record or {}).get('detail') if isinstance(record, dict) else None
-        if isinstance(detail, dict) and str(detail.get('unitOf') or '').strip():
+        record = listing.record if isinstance(listing.record, dict) else {}
+        detail = record.get('detail')
+        detail = detail if isinstance(detail, dict) else {}
+        if str(detail.get('unitOf') or '').strip():
             continue
-        urls.append(_url(f'{base}/venue/{slug}', updated, 'weekly', '0.8'))
+        urls.append(_url(f'{base}/venue/{listing.slug}', listing.updated_at, 'weekly', '0.8'))
+        if detail.get('paused', record.get('paused')):
+            continue
+        category = str(record.get('category') or listing.category)
+        category_counts[category_group(category)] += 1
+        box_cricket_count += _is_box_cricket_guide_venue(listing, record, category)
+    for category in VENUE_CATEGORY_PAGES:
+        if category_counts[category] >= 2:
+            urls.append(_url(f'{base}/home?category={category}'))
+    if box_cricket_count >= 2:
+        urls.append(_url(base + BOX_CRICKET_GUIDE))
     for slug, updated in (
         Event.objects.filter(status=Event.Status.LIVE).exclude(slug='')
         .order_by('slug').values_list('slug', 'updated_at')

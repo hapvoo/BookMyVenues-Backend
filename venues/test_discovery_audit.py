@@ -292,6 +292,43 @@ class SitemapTests(APITestCase):
         self.assertIn(f'<loc>https://hapvoo.com/venue/{live.slug}</loc>', body)
         self.assertNotIn('thebookmyvenues', body)
 
+    @override_settings(PUBLIC_SITE_URL='https://hapvoo.com')
+    def test_sitemap_discovery_requires_active_parent_venues(self):
+        sports = make_listing(self.vendor, 'Warangal Turf')
+        sports.slug = 'lazy-bear-sports-and-dine-in'
+        sports.record.update(city='Warangal', subCategories=['Box Cricket'])
+        sports.save()
+        other = make_listing(self.vendor, 'Hanamkonda Turf')
+        other.slug = 'strike-nets'
+        other.record.update(city='Hanumakonda', subCategories=['Box Cricket'])
+        other.record['detail']['unitOf'] = str(sports.pk)
+        other.save()
+        make_listing(self.vendor, 'Theatre One', category='Private theatre')
+        make_listing(self.vendor, 'Theatre Two', category='Private theatre')
+        make_listing(self.vendor, 'Resort', category='Resort')
+
+        body = self.client.get('/api/sitemap.xml').content.decode()
+        self.assertIn('/home?category=celebrate</loc>', body)
+        self.assertNotIn('/home?category=sports</loc>', body)
+        self.assertNotIn('/discover/box-cricket-warangal-hanamkonda</loc>', body)
+        self.assertNotIn('/home?category=resorts</loc>', body)
+        self.assertNotIn('/venue/strike-nets</loc>', body)
+
+        cache.clear()
+        other.record['detail'].pop('unitOf')
+        other.save()
+        body = self.client.get('/api/sitemap.xml').content.decode()
+        self.assertIn('/home?category=sports</loc>', body)
+        self.assertIn('/discover/box-cricket-warangal-hanamkonda</loc>', body)
+        self.assertIn('/venue/strike-nets</loc>', body)
+
+        cache.clear()
+        other.record['detail']['paused'] = True
+        other.save()
+        body = self.client.get('/api/sitemap.xml').content.decode()
+        self.assertNotIn('/home?category=sports</loc>', body)
+        self.assertNotIn('/discover/box-cricket-warangal-hanamkonda</loc>', body)
+
 
 class PlaceSpellingTests(APITestCase):
     def setUp(self):
