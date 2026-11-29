@@ -173,8 +173,26 @@ class MapsResolveAuditTests(APITestCase):
             data = self.client.get(self.URL, {'url': 'https://maps.app.goo.gl/EU'}).data
         self.assertEqual(data['coordinates'], {'lat': 17.5, 'lng': 79.5})
 
+    def test_kurnool_short_link_returns_the_marker_not_the_viewport(self):
+        final = 'https://www.google.co.in/maps/place/Kurnool/@17.385,78.4867/data=!3d15.8281!4d78.0373'
+        fake = MagicMock(is_redirect=True, headers={'Location': final})
+        with patch('venues.maps.requests.get', return_value=fake) as get:
+            data = self.client.get(self.URL, {'url': 'https://maps.app.goo.gl/Kurnool'}).data
+        self.assertEqual(data['coordinates'], {'lat': 15.8281, 'lng': 78.0373})
+        self.assertTrue(data['exact'])
+        get.assert_called_once()
+
+    def test_full_maps_url_can_return_a_supported_place_id(self):
+        link = 'https://www.google.com/maps/search/?api=1&query=Kurnool&query_place_id=ChIJ_example123'
+        with patch('venues.maps.requests.get') as get:
+            data = self.client.get(self.URL, {'url': link}).data
+        self.assertEqual(data['placeId'], 'ChIJ_example123')
+        self.assertFalse(data['exact'])
+        get.assert_not_called()
+
     def test_other_hosts_still_refused(self):
-        for url in ('https://evil.example.com/maps', 'http://169.254.169.254/maps', 'ftp://goo.gl/x'):
+        for url in ('https://evil.example.com/maps', 'http://169.254.169.254/maps', 'ftp://goo.gl/x',
+                    'https://www.google.com.example/maps', 'https://maps.google.com:8443/maps'):
             self.assertEqual(self.client.get(self.URL, {'url': url}).status_code, 400, url)
 
 

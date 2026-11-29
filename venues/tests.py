@@ -200,7 +200,7 @@ class DraftSubmitTests(DraftTestBase):
         response = self.submit(draft)
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data['code'], 'MAP_LOCATION_REQUIRED')
-        self.assertIn('exact map location', response.data['message'])
+        self.assertIn('confirm your venue location', response.data['message'])
         draft.refresh_from_db()
         self.assertEqual(draft.status, VenueDraft.Status.DRAFT)
 
@@ -212,6 +212,28 @@ class DraftSubmitTests(DraftTestBase):
         draft.data = {**draft.data, 'location': location}
         draft.save()
         self.assertEqual(self.submit(draft).status_code, 200)
+
+    def test_confirmed_pin_and_link_survive_draft_reload(self):
+        draft = self.make_full_draft()
+        location = {
+            'latitude': '15.8281', 'longitude': '78.0373',
+            'mapsLink': 'https://www.google.com/maps/search/?api=1&query=15.8281,78.0373',
+        }
+        url = f'/api/venues/drafts/{draft.id}'
+        response = self.client.patch(f'{url}/sections/location', location, format='json')
+        self.assertEqual(response.status_code, 200)
+        reloaded = self.client.get(url).data['draft']['location']
+        self.assertEqual({key: reloaded[key] for key in location}, location)
+        self.assertEqual(self.submit(draft).status_code, 200)
+
+    def test_conflicting_hidden_pin_and_maps_link_cannot_be_submitted(self):
+        draft = self.make_full_draft()
+        location = {**draft.data['location'], 'mapsLink': 'https://maps.google.com/?q=17.385,78.4867'}
+        draft.data = {**draft.data, 'location': location}
+        draft.save()
+        response = self.submit(draft)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'MAP_LOCATION_REQUIRED')
 
     def test_submit_is_idempotent(self):
         draft = self.make_full_draft()

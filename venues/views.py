@@ -8,6 +8,7 @@ Error shape everywhere: {"message": "..."}.
 import logging
 import uuid
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.generics import get_object_or_404
@@ -58,9 +59,10 @@ def _message(text, http_status):
     return Response({'message': text}, status=http_status)
 
 
-def get_vendor_draft(request, draft_id):
+def get_vendor_draft(request, draft_id, *, for_update=False):
     """SECURITY: filtering by vendor=request.user makes foreign ids 404."""
-    return get_object_or_404(request.user.drafts, pk=draft_id)
+    drafts = request.user.drafts.select_for_update() if for_update else request.user.drafts
+    return get_object_or_404(drafts, pk=draft_id)
 
 
 def _merge_sections(draft, body):
@@ -132,8 +134,9 @@ class DraftSectionView(APIView):
 
     permission_classes = [IsVendor]
 
+    @transaction.atomic
     def patch(self, request, draft_id, section):
-        draft = get_vendor_draft(request, draft_id)
+        draft = get_vendor_draft(request, draft_id, for_update=True)
 
         error = validate_section(section, request.data)
         if error:
@@ -184,15 +187,9 @@ class DraftSubmitView(APIView):
         if draft_location_pin((draft.data or {}).get('location') or {}) is None:
             return Response(
                 {
-                    'message': (
-                        'Add your venue’s exact map location before submitting: '
-                        'tap “Use my current location” while at the venue, enter the '
-                        'latitude and longitude, or paste the full Google Maps link '
-                        'from your browser’s address bar (short share links don’t '
-                        'contain the pin).'
-                    ),
+                    'message': 'Please select and confirm your venue location on the map.',
                     'code': 'MAP_LOCATION_REQUIRED',
-                    'field': 'latitude',
+                    'field': 'mapsLink',
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
@@ -439,6 +436,14 @@ class VendorListingPublishView(APIView):
         # and payout fields must never survive into it — whatever the wizard
         # happens to spread into the payload.
         record = _strip_private_keys(record)
+
+        if existing is not None and isinstance(record.get('detail'), dict):
+            detail = record['detail']
+            previous = (existing.record or {}).get('detail') or {}
+            if 'mapsLink' not in detail and 'mapPin' not in detail:
+                for key in ('mapsLink', 'mapPin', 'mapsLinkResolved'):
+                    if key in previous:
+                        detail[key] = previous[key]
 
         # Venue Timings are validated here as well as in the form: the
         # booking engine reads them (venues/timings.py), so a malformed value

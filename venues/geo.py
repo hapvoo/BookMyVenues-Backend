@@ -208,16 +208,23 @@ def record_map_pin(record):
 
 
 def draft_location_pin(location):
-    """The pin a wizard Location section will publish: the exact pin in its
-    maps link, else the vendor's confirmed latitude/longitude — or None."""
+    """Return a usable draft pin, rejecting conflicting or invalid points."""
+    from .maps import _is_allowed, is_full_maps_url
+
     location = location if isinstance(location, dict) else {}
-    point = pin_from_maps_link(location.get('mapsLink'))
-    if point is not None:
-        return point
+    link = str(location.get('mapsLink') or '').strip()
+    exact = pin_from_maps_link(link) if is_full_maps_url(link) else None
     lat, lng = location.get('latitude'), location.get('longitude')
-    if lat in (None, '') or lng in (None, ''):
+    has_hidden_pin = lat not in (None, '') or lng not in (None, '')
+    hidden = valid_coordinates(lat, lng) if has_hidden_pin else None
+    if has_hidden_pin and hidden is None:
         return None
-    return valid_coordinates(lat, lng)
+    if exact and hidden and haversine_km(*exact, *hidden) > 0.1:
+        return None
+    if link and not (is_full_maps_url(link) or _is_allowed(link)):
+        return None
+    pin = exact or hidden
+    return pin if pin and 6 <= pin[0] <= 38 and 68 <= pin[1] <= 98 else None
 
 
 def coordinates_payload(lat, lng):

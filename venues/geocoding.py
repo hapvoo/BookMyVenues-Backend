@@ -84,6 +84,7 @@ TIMEOUT = 6            # seconds — a slow provider must not hold a worker
 MAX_RESULTS = 5
 MAX_SUGGESTIONS = 6
 MIN_QUERY, MAX_QUERY = 2, 100
+MAX_ADDRESS_QUERY = 500
 CACHE_SECONDS = 60 * 60 * 24   # place names and pins change rarely
 BIAS_RADIUS_M = 50000          # autocomplete prefers places within ~50 km of a hint
 
@@ -610,9 +611,9 @@ def _query_param(request):
     return ' '.join(str(request.query_params.get('q', '')).split())
 
 
-def _bad_query():
+def _bad_query(max_query=MAX_QUERY):
     return Response(
-        {'message': f'Type {MIN_QUERY}–{MAX_QUERY} characters to search.'},
+        {'message': f'Type {MIN_QUERY}–{max_query} characters to search.'},
         status=status.HTTP_400_BAD_REQUEST,
     )
 
@@ -633,8 +634,9 @@ class PlaceSearchView(APIView):
 
     def get(self, request):
         query = _query_param(request)
-        if not (MIN_QUERY <= len(query) <= MAX_QUERY):
-            return _bad_query()
+        max_query = MAX_ADDRESS_QUERY if request.query_params.get('address') == '1' else MAX_QUERY
+        if not (MIN_QUERY <= len(query) <= max_query):
+            return _bad_query(max_query)
         state = str(request.query_params.get('state', '') or '')[:100]
         district = str(request.query_params.get('district', '') or '')[:100]
         try:

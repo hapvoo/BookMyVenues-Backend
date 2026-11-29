@@ -43,8 +43,6 @@ def _location(location):
         missing.append('District')
     if not _filled(location, 'city'):
         missing.append('City / Town')
-    if not _filled(location, 'mapsLink'):
-        missing.append('Google Maps link')
     # Present but not a real Indian state / district / PIN for that state
     # (venues/regions.py — every state and union territory is accepted).
     missing.extend(location_problems(location))

@@ -63,7 +63,7 @@ def _map_pin_error(location):
         return None
     point = valid_coordinates(lat, lng) if lat not in (None, '') and lng not in (None, '') else None
     if point is None:
-        return 'Map location needs a valid latitude and longitude.'
+        return 'Please select and confirm your venue location on the map.'
     if not (INDIA_LAT[0] <= point[0] <= INDIA_LAT[1] and INDIA_LNG[0] <= point[1] <= INDIA_LNG[1]):
         return 'Map location must be inside India.'
     return None
