@@ -13,12 +13,14 @@ import uuid
 from unittest.mock import MagicMock, patch
 
 from django.apps import apps as django_apps
+from django.contrib.admin import AdminSite
 from django.core.cache import cache
-from django.test import SimpleTestCase, TestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from rest_framework.test import APITestCase
 
 from accounts.models import User
 from events.models import Event, EventDate, TicketType
+from venues.admin import ListingAdmin
 from venues.geo import (
     EARTH_RADIUS_KM,
     LocationParamError,
@@ -163,6 +165,16 @@ def make_listing(vendor, name, maps_link='', *, status=Listing.Status.LIVE, cate
                 'price': 1000, 'detail': detail},
         name=name, category=category, status=status,
     )
+
+
+class ListingAdminFormTests(SimpleTestCase):
+    def test_add_listing_form_hides_derived_coordinates(self):
+        request = RequestFactory().get('/admin/venues/listing/add/')
+        request.user = User(is_staff=True, is_superuser=True)
+        form = ListingAdmin(Listing, AdminSite()).get_form(request)
+        self.assertIn('record', form.base_fields)
+        self.assertNotIn('latitude', form.base_fields)
+        self.assertNotIn('longitude', form.base_fields)
 
 
 class ListingCoordinateSyncTests(TestCase):

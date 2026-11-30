@@ -79,3 +79,5 @@ class ListingAdmin(admin.ModelAdmin):
     list_filter = ['status', 'category']
     search_fields = ['name', 'locality', 'slug']
     readonly_fields = ['id', 'created_at', 'updated_at']
+    # Listing.save() derives the coordinates from the saved map location.
+    exclude = ('latitude', 'longitude')
