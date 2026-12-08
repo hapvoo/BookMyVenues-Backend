@@ -20,6 +20,11 @@ class EventAdmin(admin.ModelAdmin):
     search_fields = ('name', 'slug', 'venue_name', 'city', 'organizer_name')
     inlines = [EventDateInline, TicketTypeInline]
 
+    def save_related(self, request, form, formsets, change):
+        super().save_related(request, form, formsets, change)
+        if any(formset.has_changed() for formset in formsets):
+            form.instance.mark_public_update()
+
 
 @admin.register(EventOrder)
 class EventOrderAdmin(admin.ModelAdmin):

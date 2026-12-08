@@ -290,6 +290,7 @@ def sync_dates(event, rows):
     """
     existing = {d.date: d for d in event.dates.all()}
     wanted = {row['date']: row for row in rows}
+    changed = existing.keys() != wanted.keys()
 
     for date, event_date in existing.items():
         if date in wanted:
@@ -315,9 +316,12 @@ def sync_dates(event, rows):
                 f'{date.isoformat()} already has {sold} ticket(s) sold — '
                 f'capacity cannot be set below that.'
             )
+        changed |= event_date.capacity != row['capacity'] or event_date.is_available != row['is_available']
         event_date.capacity = row['capacity']
         event_date.is_available = row['is_available']
         event_date.save(update_fields=['capacity', 'is_available'])
+    if changed:
+        event.mark_public_update()
     return None
 
 
@@ -330,6 +334,7 @@ def sync_ticket_types(event, rows):
     """
     existing = {t.key: t for t in event.ticket_types.all()}
     wanted = {row['key']: row for row in rows}
+    changed = False
 
     # Which keys appear on live orders. Walked in Python rather than with a
     # JSONField `contains` lookup, which SQLite does not support — the local
@@ -347,16 +352,22 @@ def sync_ticket_types(event, rows):
         if key in wanted:
             continue
         if key in sold_keys:
+            changed |= ticket_type.is_active
             ticket_type.is_active = False
             ticket_type.save(update_fields=['is_active'])
         else:
             ticket_type.delete()
+            changed = True
 
     for key, row in wanted.items():
         ticket_type = existing.get(key)
         if ticket_type is None:
             TicketType.objects.create(event=event, **row)
+            changed = True
             continue
+        changed |= any(getattr(ticket_type, field) != value for field, value in row.items())
         for field, value in row.items():
             setattr(ticket_type, field, value)
         ticket_type.save()
+    if changed:
+        event.mark_public_update()

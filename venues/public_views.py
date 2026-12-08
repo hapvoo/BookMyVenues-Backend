@@ -6,7 +6,6 @@ Responses are cached for 60 seconds: the same page asked for by many
 visitors hits the database once a minute instead of once per visitor.
 Only LIVE listings are ever returned.
 """
-import uuid
 
 from django.utils.decorators import method_decorator
 from django.core.cache import cache
@@ -193,7 +192,9 @@ class PublicVenueListView(APIView):
                 'sort must be "popular", "new" or "distance".', status.HTTP_400_BAD_REQUEST
             )
 
-        queryset = Listing.objects.filter(status=Listing.Status.LIVE)
+        from .seo_catalog import venue_excluded_slugs
+        queryset = (Listing.objects.filter(status=Listing.Status.LIVE)
+                    .exclude(slug__in=venue_excluded_slugs()))
         include_unmapped = str(params.get('includeUnmapped', '')).lower() in ('1', 'true', 'yes')
 
         q = params.get('q', '').strip()
@@ -314,6 +315,8 @@ class PublicVenueDetailView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request, id_or_slug):
+        from .seo_catalog import resolve_venue
+
         cache_key = f'venue:detail:{id_or_slug}'
         cached = cache.get(cache_key)
         if cached is not None:
@@ -321,82 +324,91 @@ class PublicVenueDetailView(APIView):
 
         queryset = Listing.objects.filter(status=Listing.Status.LIVE)
 
-        try:
-            listing = queryset.filter(pk=uuid.UUID(id_or_slug)).first()
-        except ValueError:
-            listing = queryset.filter(slug=id_or_slug).first()
-
+        listing = resolve_venue(id_or_slug, queryset)
         if listing is None:
             return _message('Venue not found.', status.HTTP_404_NOT_FOUND)
 
-        from bookings.ratings import venue_rating
-        from .taxonomy import canonical_category, category_group, sub_categories_for
-        record = dict(listing.record)
-        record['slug'] = listing.slug
-        record['meta'] = _derive_meta(listing)
-        from .places import display_place
-        record['location'] = display_place(record.get('location'))
-        record['category'] = canonical_category(
-            record.get('category') or listing.category
-        )
-        record['categoryGroup'] = category_group(record['category'])
-        record['subCategories'] = sub_categories_for(listing)
-        # Custom sub-categories still waiting for (or refused) super admin
-        # approval never reach customers (venues/subcategories.py).
-        from .subcategories import category_for_type, public_detail
-        record['detail'] = public_detail(
-            category_for_type(record['category']), record.get('detail'),
-        )
-        # Same pin the list rows carry, so the page can show "x km away"
-        # from the customer's selected location (computed in the browser —
-        # this cached response never depends on who is asking).
-        record['coordinates'] = coordinates_payload(listing.latitude, listing.longitude)
-        average, count = venue_rating(listing)
-        from bookings.ratings import rating_payload
-        record.update(rating_payload(average, count))
-
-        # Part payment, served in BOTH places the contract names: at the top
-        # level where the admin panel writes it, and inside `detail` where the
-        # customer booking screen reads it. Normalised through read_config, so
-        # a malformed venue config reads back as null (= pay in full) rather
-        # than a shape the client has to defend against.
-        from bookings.part_payment import config_for_listing
-        # A unit sibling (screen / court) inherits its parent venue's split,
-        # so the booking screen quotes the same figure the order will charge.
-        part = config_for_listing(listing)
-        record['partPayment'] = part
-        # Copy before writing: `detail` is still the dict loaded from the row.
-        detail = dict(record.get('detail') or {})
-        detail['partPayment'] = part
-        # The owner's phone is released only to a customer whose booking is
-        # PAID (bookings/contact.py, in their booking history) — never on this
-        # public, unauthenticated page. The customer site never displayed it.
-        detail.pop('contactPhone', None)
-        record.pop('contactPhone', None)
-        # The venue's saved timings (venues/timings.py), normalised, plus the
-        # line the venue page prints ("Open 24 hours", "9:00 AM – 10:00 PM").
-        from .timings import listing_timings, timings_label
-        timings = listing_timings(listing)
-        detail['timings'] = timings
-        detail['timingsLabel'] = timings_label(timings)
-        record['detail'] = detail
-        # The vendor's opening hours, upcoming closures and booking
-        # instructions (venues/business.py); null when never configured.
-        # Saving them invalidates this cache.
-        from .business import hours_published, public_schedule
-        record['business'] = public_schedule(listing)
-        # False when neither weekly hours nor Venue Timings exist: the venue
-        # page says so and online booking stays closed (no invented hours).
-        record['hoursPublished'] = hours_published(listing)
-        # True when a booking must include one of the venue's packages
-        # (vendor's switch, or no real hourly price) — bookings.views.
-        from bookings.views import package_required
-        record['packageRequired'] = package_required(listing)
-        # True when the vendor has time / day / date price rules, so the page
-        # can say a slot's price may differ from the table (never the rules
-        # themselves — those stay the vendor's).
-        from .business import _active_rules, settings_for
-        record['priceRulesActive'] = bool(_active_rules(settings_for(listing)))
-
-        cache.set(cache_key, record, CACHE_SECONDS)
+        record = venue_record(listing)
+        if id_or_slug in (str(listing.pk), listing.slug):
+            cache.set(cache_key, record, CACHE_SECONDS)
         return Response(record)
+
+
+def venue_record(listing):
+    """The existing anonymous venue detail payload for a live listing."""
+    from bookings.ratings import venue_rating
+    from .taxonomy import canonical_category, category_group, sub_categories_for
+    record = dict(listing.record)
+    from .seo_catalog import unit_parent, venue_excluded_slugs
+    record['name'] = record.get('name') or listing.name
+    record['id'] = str(listing.pk)
+    record['slug'] = listing.slug
+    record['publicUpdatedAt'] = listing.public_updated_at.isoformat() if listing.public_updated_at else None
+    record['searchIndexable'] = listing.deleted_at is None and not (
+        unit_parent(listing) or listing.slug in venue_excluded_slugs()
+    )
+    record['meta'] = _derive_meta(listing)
+    from .places import display_place
+    record['location'] = display_place(record.get('location'))
+    record['category'] = canonical_category(
+        record.get('category') or listing.category
+    )
+    record['categoryGroup'] = category_group(record['category'])
+    record['subCategories'] = sub_categories_for(listing)
+    # Custom sub-categories still waiting for (or refused) super admin
+    # approval never reach customers (venues/subcategories.py).
+    from .subcategories import category_for_type, public_detail
+    record['detail'] = public_detail(
+        category_for_type(record['category']), record.get('detail'),
+    )
+    # Same pin the list rows carry, so the page can show "x km away"
+    # from the customer's selected location (computed in the browser —
+    # this cached response never depends on who is asking).
+    record['coordinates'] = coordinates_payload(listing.latitude, listing.longitude)
+    average, count = venue_rating(listing)
+    from bookings.ratings import rating_payload
+    record.update(rating_payload(average, count))
+
+    # Part payment, served in BOTH places the contract names: at the top
+    # level where the admin panel writes it, and inside `detail` where the
+    # customer booking screen reads it. Normalised through read_config, so
+    # a malformed venue config reads back as null (= pay in full) rather
+    # than a shape the client has to defend against.
+    from bookings.part_payment import config_for_listing
+    # A unit sibling (screen / court) inherits its parent venue's split,
+    # so the booking screen quotes the same figure the order will charge.
+    part = config_for_listing(listing)
+    record['partPayment'] = part
+    # Copy before writing: `detail` is still the dict loaded from the row.
+    detail = dict(record.get('detail') or {})
+    detail['partPayment'] = part
+    # The owner's phone is released only to a customer whose booking is
+    # PAID (bookings/contact.py, in their booking history) — never on this
+    # public, unauthenticated page. The customer site never displayed it.
+    detail.pop('contactPhone', None)
+    record.pop('contactPhone', None)
+    # The venue's saved timings (venues/timings.py), normalised, plus the
+    # line the venue page prints ("Open 24 hours", "9:00 AM – 10:00 PM").
+    from .timings import listing_timings, timings_label
+    timings = listing_timings(listing)
+    detail['timings'] = timings
+    detail['timingsLabel'] = timings_label(timings)
+    record['detail'] = detail
+    # The vendor's opening hours, upcoming closures and booking
+    # instructions (venues/business.py); null when never configured.
+    # Saving them invalidates this cache.
+    from .business import hours_published, public_schedule
+    record['business'] = public_schedule(listing)
+    # False when neither weekly hours nor Venue Timings exist: the venue
+    # page says so and online booking stays closed (no invented hours).
+    record['hoursPublished'] = hours_published(listing)
+    # True when a booking must include one of the venue's packages
+    # (vendor's switch, or no real hourly price) — bookings.views.
+    from bookings.views import package_required
+    record['packageRequired'] = package_required(listing)
+    # True when the vendor has time / day / date price rules, so the page
+    # can say a slot's price may differ from the table (never the rules
+    # themselves — those stay the vendor's).
+    from .business import _active_rules, settings_for
+    record['priceRulesActive'] = bool(_active_rules(settings_for(listing)))
+    return record

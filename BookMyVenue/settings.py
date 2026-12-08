@@ -310,7 +310,13 @@ ADMIN_LOGIN_MAX_FAILURES = int(os.environ.get('ADMIN_LOGIN_MAX_FAILURES', '5') o
 ADMIN_LOGIN_LOCK_SECONDS = int(os.environ.get('ADMIN_LOGIN_LOCK_SECONDS', '900') or 900)
 # Public origin of the CUSTOMER site — the URLs inside /api/sitemap.xml.
 # Keep on the same origin as BRAND_SITE_URL (see above).
-PUBLIC_SITE_URL = os.environ.get('PUBLIC_SITE_URL', 'https://hapvoo.com')
+PUBLIC_SITE_URL = os.environ.get('PUBLIC_SITE_URL', '').strip() or 'https://hapvoo.com'
+SEO_EXCLUDED_VENUE_SLUGS = tuple(
+    slug.strip() for slug in os.environ.get('SEO_EXCLUDED_VENUE_SLUGS', '').split(',') if slug.strip()
+)
+SEO_EXCLUDED_EVENT_SLUGS = tuple(
+    slug.strip() for slug in os.environ.get('SEO_EXCLUDED_EVENT_SLUGS', '').split(',') if slug.strip()
+)
 # Signing secret of the Resend webhook (Resend dashboard -> Webhooks), for
 # delivered / bounced / opened / clicked stats. Blank = the webhook endpoint
 # refuses everything and the reports show sent / failed only.

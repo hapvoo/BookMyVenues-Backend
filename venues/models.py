@@ -3,7 +3,8 @@ import uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
-from django.db import models
+from django.db import models, router, transaction
+from django.utils import timezone
 
 from accounts.models import phone_validator
 
@@ -395,6 +396,9 @@ class Listing(models.Model):
     review_timeline = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    public_updated_at = models.DateTimeField(null=True, editable=False)
+
+    PUBLIC_FIELDS = {'slug', 'record', 'name', 'category', 'locality', 'pincode', 'status', 'deleted_at', 'latitude', 'longitude'}
 
     class Meta:
         indexes = [
@@ -438,10 +442,43 @@ class Listing(models.Model):
         update_fields = kwargs.get('update_fields')
         if update_fields is not None:
             kwargs['update_fields'] = {*update_fields, 'latitude', 'longitude'}
-        super().save(*args, **kwargs)
+        using = kwargs.get('using') or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            previous = None
+            if not self._state.adding:
+                previous = (type(self).objects.using(using).select_for_update()
+                            .filter(pk=self.pk).values(*self.PUBLIC_FIELDS, 'public_updated_at').first())
+            fields = self.PUBLIC_FIELDS if update_fields is None else self.PUBLIC_FIELDS & kwargs['update_fields']
+            if previous is None or any(getattr(self, field) != previous[field] for field in fields):
+                self.public_updated_at = timezone.now()
+                if update_fields is not None:
+                    kwargs['update_fields'].add('public_updated_at')
+            elif update_fields is None:
+                self.public_updated_at = previous['public_updated_at']
+            previous_slug = previous['slug'] if previous else None
+            if (update_fields is not None and 'slug' not in update_fields) or previous_slug == self.slug:
+                return super().save(*args, **kwargs)
+            aliases = ListingSlugAlias.objects.using(using)
+            if aliases.filter(slug=self.slug).exclude(listing_id=self.pk).exists():
+                raise ValidationError({'slug': 'This slug belongs to an existing venue URL.'})
+            aliases.filter(slug=self.slug, listing_id=self.pk).delete()
+            result = super().save(*args, **kwargs)
+            if previous_slug:
+                aliases.get_or_create(slug=previous_slug, defaults={'listing_id': self.pk})
+                from django.core.cache import cache
+                keys = [f'venue:detail:{ref}' for ref in (self.pk, previous_slug, self.slug)]
+                transaction.on_commit(lambda: cache.delete_many(keys), using=using)
+            return result
 
     def __str__(self):
         return f'{self.name or self.slug} [{self.status}]'
+
+
+class ListingSlugAlias(models.Model):
+    """A previous venue slug resolves directly to the listing's current slug."""
+
+    slug = models.SlugField(max_length=220, primary_key=True)
+    listing = models.ForeignKey(Listing, on_delete=models.CASCADE, related_name='slug_aliases')
 
 
 class VenueBusinessSettings(models.Model):

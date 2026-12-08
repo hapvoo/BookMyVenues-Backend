@@ -8,6 +8,7 @@ a stale "seats left" would be a lie.
 """
 import uuid
 
+from django.conf import settings
 from django.db.models import F, Q
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_page
@@ -173,7 +174,9 @@ def event_record(event):
             event.booking_closes_on.isoformat() if event.booking_closes_on else None
         ),
         'venueId': str(event.listing_id) if event.listing_id else None,
-        'organizer': event.organizer,
+        'organizer': event.organizer_name,
+        'publicUpdatedAt': event.public_updated_at.isoformat() if event.public_updated_at else None,
+        'searchIndexable': event.status == Event.Status.LIVE and event.slug not in settings.SEO_EXCLUDED_EVENT_SLUGS,
         # Every date, including past / closed ones, so the detail page can
         # show "ran on …" rather than silently losing nights. Still no
         # counts — `available` / `soldOut` / `isPast` say everything the page
@@ -206,6 +209,7 @@ def featured_events_q(today=None):
 def live_events():
     return (
         Event.objects.filter(status=Event.Status.LIVE)
+        .exclude(slug__in=settings.SEO_EXCLUDED_EVENT_SLUGS)
         .prefetch_related('dates', 'ticket_types')
     )
 

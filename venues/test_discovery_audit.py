@@ -326,26 +326,24 @@ class SitemapTests(APITestCase):
         make_listing(self.vendor, 'Resort', category='Resort')
 
         body = self.client.get('/api/sitemap.xml').content.decode()
-        self.assertIn('/home?category=celebrate</loc>', body)
-        self.assertNotIn('/home?category=sports</loc>', body)
+        self.assertNotIn('/home?category=', body)
         self.assertNotIn('/discover/box-cricket-warangal-hanamkonda</loc>', body)
         self.assertNotIn('/home?category=resorts</loc>', body)
         self.assertNotIn('/venue/strike-nets</loc>', body)
 
-        cache.clear()
         other.record['detail'].pop('unitOf')
         other.save()
         body = self.client.get('/api/sitemap.xml').content.decode()
-        self.assertIn('/home?category=sports</loc>', body)
+        self.assertNotIn('/home?category=', body)
         self.assertIn('/discover/box-cricket-warangal-hanamkonda</loc>', body)
         self.assertIn('/venue/strike-nets</loc>', body)
 
-        cache.clear()
         other.record['detail']['paused'] = True
         other.save()
         body = self.client.get('/api/sitemap.xml').content.decode()
         self.assertNotIn('/home?category=sports</loc>', body)
         self.assertNotIn('/discover/box-cricket-warangal-hanamkonda</loc>', body)
+        self.assertIn('/venue/strike-nets</loc>', body)  # booking pause keeps the place public
 
 
 class PlaceSpellingTests(APITestCase):

@@ -9,6 +9,12 @@ from . import business_views, favorites, geocoding, maps, public_views, seo_view
 urlpatterns = [
     # The customer site's sitemap (Vercel rewrites /sitemap.xml here).
     path('sitemap.xml', seo_views.SitemapView.as_view(), name='sitemap'),
+    path('sitemap-<int:page>.xml', seo_views.SitemapView.as_view(), name='sitemap-part'),
+    path('llms.txt', seo_views.LlmsView.as_view(), name='llms'),
+    path('seo/venue/<str:ref>', seo_views.VenuePageView.as_view(), name='seo-venue'),
+    path('seo/event/<str:ref>', seo_views.EventPageView.as_view(), name='seo-event'),
+    path('seo/discover/<slug:slug>', seo_views.PublicDataView.as_view(), {'section': 'discover'}, name='seo-guide'),
+    path('seo/<str:section>', seo_views.PublicDataView.as_view(), name='seo-collection'),
     # Google Maps short-link resolver (P2) — public, no auth.
     path('maps/resolve', maps.MapsResolveView.as_view(), name='maps-resolve'),
     # Customer location picker: place search / locality name (public; OFF

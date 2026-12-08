@@ -11,7 +11,9 @@ from .settings import *  # noqa: F401,F403
 from .settings import DATABASES
 
 DATABASES['default'].setdefault('TEST', {})
-DATABASES['default']['TEST']['NAME'] = 'test_bmv_suite'
+DATABASES['default']['TEST']['NAME'] = (
+    ':memory:' if DATABASES['default']['ENGINE'] == 'django.db.backends.sqlite3' else 'test_bmv_suite'
+)
 
 # The test client talks to this host.
 ALLOWED_HOSTS = ['testserver', 'localhost', '127.0.0.1']

@@ -281,10 +281,13 @@ def _extract_listing_columns(record):
 
 def _unique_slug(name, listing_id):
     """URL-friendly name, e.g. 'grand-palace-hall'; falls back to the id."""
+    from .models import ListingSlugAlias
+
     base = slugify(str(name or ''))[:200] or str(listing_id)[:8]
     slug = base
     counter = 2
-    while Listing.objects.filter(slug=slug).exclude(pk=listing_id).exists():
+    while (Listing.objects.filter(slug=slug).exclude(pk=listing_id).exists()
+           or ListingSlugAlias.objects.filter(slug=slug).exclude(listing_id=listing_id).exists()):
         slug = f'{base}-{counter}'
         counter += 1
     return slug

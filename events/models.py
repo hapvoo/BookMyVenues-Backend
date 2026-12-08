@@ -16,6 +16,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from bookings.booking_codes import ALPHABET, LENGTH
 from bookings.payment_record import payment_time_fields
@@ -173,6 +174,13 @@ class Event(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    public_updated_at = models.DateTimeField(null=True, editable=False)
+
+    PUBLIC_FIELDS = {
+        'name', 'slug', 'description', 'category', 'poster_url', 'gallery', 'venue_name', 'address',
+        'locality', 'city', 'latitude', 'longitude', 'maps_link', 'listing_id', 'start_time', 'end_time',
+        'booking_opens_on', 'booking_closes_on', 'status', 'organizer_name', 'terms',
+    }
 
     class Meta:
         ordering = ['-created_at']
@@ -233,7 +241,22 @@ class Event(models.Model):
                 }
         if update_fields is not None:
             kwargs['update_fields'] = update_fields
+        fields = self.PUBLIC_FIELDS if update_fields is None else self.PUBLIC_FIELDS & update_fields
+        if fields:
+            previous = None if self._state.adding else (
+                type(self).objects.filter(pk=self.pk).values(*fields, 'public_updated_at').first()
+            )
+            if previous is None or any(getattr(self, field) != previous[field] for field in fields):
+                self.public_updated_at = timezone.now()
+                if update_fields is not None:
+                    update_fields.add('public_updated_at')
+            elif update_fields is None:
+                self.public_updated_at = previous['public_updated_at']
         super().save(*args, **kwargs)
+
+    def mark_public_update(self):
+        self.public_updated_at = timezone.now()
+        type(self).objects.filter(pk=self.pk).update(public_updated_at=self.public_updated_at)
 
     @property
     def organizer(self):

@@ -185,10 +185,12 @@ class VenueEditTests(TestCase):
         self.assertEqual(listing.category, 'Gym')
 
     def test_stale_version_is_refused(self):
+        from datetime import timedelta
+
         body = self.body()
-        Listing.objects.filter(pk=self.listing.pk).update(name='Vendor renamed')
-        listing = Listing.objects.get(pk=self.listing.pk)
-        listing.save()                                   # bumps updated_at
+        Listing.objects.filter(pk=self.listing.pk).update(
+            name='Vendor renamed', updated_at=self.listing.updated_at + timedelta(seconds=1),
+        )
         response = self.put(body)
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()['code'], 'STALE_VERSION')

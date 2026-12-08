@@ -1,6 +1,8 @@
+from django import forms
 from django.contrib import admin
+from django.core.exceptions import ValidationError
 
-from .models import Addon, Listing, Package, PayoutDetails, SportPricing, Unit, Venue, VenueDraft, VenuePhoto
+from .models import Addon, Listing, ListingSlugAlias, Package, PayoutDetails, SportPricing, Unit, Venue, VenueDraft, VenuePhoto
 
 # "Inlines" let you edit a venue's units/packages/etc. directly
 # on the Venue page in the admin, instead of on separate pages.
@@ -73,8 +75,17 @@ class VenueDraftAdmin(admin.ModelAdmin):
     readonly_fields = ['id', 'created_at', 'updated_at']
 
 
+class ListingForm(forms.ModelForm):
+    def clean_slug(self):
+        slug = self.cleaned_data['slug']
+        if ListingSlugAlias.objects.filter(slug=slug).exclude(listing_id=self.instance.pk).exists():
+            raise ValidationError('This slug belongs to an existing venue URL.')
+        return slug
+
+
 @admin.register(Listing)
 class ListingAdmin(admin.ModelAdmin):
+    form = ListingForm
     list_display = ['name', 'vendor', 'category', 'locality', 'status', 'updated_at']
     list_filter = ['status', 'category']
     search_fields = ['name', 'locality', 'slug']

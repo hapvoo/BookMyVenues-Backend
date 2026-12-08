@@ -16,12 +16,14 @@ from venues.models import Listing
 from .models import Event, EventOrder
 from .tests import (
     EventTestCase,
+    RZP_KEYS,
     admin_client,
     auth,
     make_admin,
     make_customer,
     make_event,
     make_vendor,
+    signature,
 )
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 64
@@ -160,20 +162,37 @@ class ApprovalTests(EventTestCase):
         self.assertEqual((row['status'], row['managedBy'], row['vendor'], row['vendorPhone']),
                          ('pending', 'vendor', 'Approval Vendor', '9000000404'))
 
-    def test_admin_approves_then_it_is_public_and_bookable(self):
-        r = self.patch_admin({'status': 'approved'})
+    @RZP_KEYS
+    def test_admin_approves_then_customers_can_buy_tickets(self):
+        # Super Admin's Approve button sends the same action as Publish.
+        r = self.patch_admin({'status': 'publish'})
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(r.data['event']['status'], 'live')
         listed = [e['id'] for e in APIClient().get('/api/events').data['events']]
         self.assertIn(self.event_id, listed)
         event = Event.objects.get(pk=self.event_id)
+        self.assertEqual(APIClient().get(f'/api/events/{event.slug}').status_code, 200)
+        self.assertTrue(APIClient().get(f'/api/seo/event/{event.slug}').json()['indexable'])
+        customer = auth(self.customer)
         with patch('events.payments.create_order', return_value='order_ok1'):
-            r = auth(self.customer).post(reverse('event-payment-order'), {
+            r = customer.post(reverse('event-payment-order'), {
                 'eventId': self.event_id, 'eventDateId': event.dates.first().id, 'tickets': {'adult': 2},
             }, format='json')
         self.assertEqual(r.status_code, 201, r.data)
         order = EventOrder.objects.get(pk=r.data['eventOrderId'])
-        self.assertEqual(order.status, 'payment_pending')         # paid only after verification
+        self.assertEqual(order.status, 'payment_pending')
+        r = customer.post(reverse('event-payment-verify'), {
+            'eventOrderId': str(order.pk),
+            'razorpay_order_id': 'order_ok1',
+            'razorpay_payment_id': 'pay_vendor_event',
+            'razorpay_signature': signature('order_ok1', 'pay_vendor_event'),
+        }, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        order.refresh_from_db()
+        self.assertEqual(order.status, 'confirmed')
+        orders = auth(self.vendor).get(reverse('vendor-event-orders', args=[self.event_id]))
+        self.assertEqual(orders.status_code, 200, orders.data)
+        self.assertEqual(orders.data['total'], 1)
 
     def test_rejection_needs_a_reason_the_vendor_then_sees(self):
         self.assertEqual(self.patch_admin({'status': 'rejected'}).status_code, 400)

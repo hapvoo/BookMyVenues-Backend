@@ -20,6 +20,7 @@ BEFORE = [
     ('bookings', '0018_booking_codes'),
     ('events', '0004_event_coordinates_order_checkin'),
     ('adminpanel', '0002_auditentry_target_id_payout_period_end_and_more'),
+    ('venues', '0011_custom_subcategory'),
     # The offerings app (2026-10-30) builds on bookings 0023, so it cannot
     # sit at its latest migration while bookings is rolled back — it did not
     # exist before these changes either.
@@ -37,10 +38,11 @@ AFTER = [
     # 0024 (Booking.hold_expires_at) and events 0007 (nullable = unlimited
     # EventDate.capacity) are today's models as well: an old booking comes
     # out with no stored hold end (holds.py falls back to created_at).
-    # events 0009 (Event.maps_link_resolved, 2026-11-12) is today's Event:
-    # an old event comes out with no resolved share link ({}).
+    # Existing events and venues have no recorded public modification date
+    # until their first public edit after these migrations.
     ('bookings', '0024_booking_hold_expires_at'),
-    ('events', '0009_event_maps_link_resolved'),
+    ('events', '0010_public_updated_at'),
+    ('venues', '0012_listing_slug_alias'),
     ('adminpanel', '0003_settings_homepage'),
     ('offerings', '0001_initial'),
 ]
@@ -109,6 +111,7 @@ class MigrationPreservesDataTests(TransactionTestCase):
 
         listing = NewListing.objects.get(pk=listing_id)
         self.assertEqual((listing.record, listing.status, listing.featured), (record, 'live', True))
+        self.assertIsNone(listing.public_updated_at)
         self.assertEqual(NewListing.objects.count(), 1)
         booking = NewBooking.objects.get(pk='bk_3f8a92c1d04e')                 # legacy id kept
         self.assertEqual((booking.amount, booking.status), (920, 'confirmed'))
@@ -130,3 +133,4 @@ class MigrationPreservesDataTests(TransactionTestCase):
         event = NewEvent.objects.get(pk=event_id)
         self.assertEqual((event.featured, event.featured_order, event.featured_from), (True, None, None))
         self.assertEqual(event.maps_link_resolved, {})
+        self.assertIsNone(event.public_updated_at)
