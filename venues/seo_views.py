@@ -178,7 +178,8 @@ class VenuePageView(SearchView):
 class EventPageView(SearchView):
     def get(self, request, ref):
         queryset = (Event.objects.filter(status__in=[Event.Status.LIVE, Event.Status.ENDED])
-                    .exclude(slug__in=settings.SEO_EXCLUDED_EVENT_SLUGS).prefetch_related('dates', 'ticket_types'))
+                    .exclude(slug__in=settings.SEO_EXCLUDED_EVENT_SLUGS)
+                    .select_related('custom_category').prefetch_related('dates', 'ticket_types'))
         try:
             event = queryset.filter(pk=uuid.UUID(ref)).first()
         except ValueError:
@@ -205,7 +206,7 @@ class PublicDataView(SearchView):
             page, pagination = result
             ids = [event.pk for event in page]
             detailed = {event.pk: event for event in Event.objects.filter(pk__in=ids, status=Event.Status.LIVE)
-                        .prefetch_related('dates', 'ticket_types')}
+                        .select_related('custom_category').prefetch_related('dates', 'ticket_types')}
             ratings = event_ratings_map(ids)
             events = [clean_event_images(event_summary(detailed[pk], ratings)) for pk in ids if pk in detailed]
             return page_json({'events': events, **pagination})

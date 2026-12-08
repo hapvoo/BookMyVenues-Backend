@@ -74,7 +74,7 @@ def parse_ticket_request(event, raw_tickets):
 def quote(event, raw_tickets):
     """Price a ticket selection.
 
-    Returns {items, ticketCount, seats, subtotal, fee, amount}. Raises
+    Returns {items, ticketCount, seats, subtotal, feePerTicket, fee, amount}. Raises
     PricingError for anything the customer may not buy.
     """
     wanted = parse_ticket_request(event, raw_tickets)
@@ -123,14 +123,14 @@ def quote(event, raw_tickets):
             code='MAX_TICKETS',
         )
 
-    # One flat platform fee per ORDER, not per ticket — the same ₹ figure a
-    # venue booking pays, read from the same Settings.effective_fee().
-    fee = _booking_fee()
+    fee_per_ticket = _booking_fee()
+    fee = ticket_count * fee_per_ticket
     return {
         'items': items,
         'ticketCount': ticket_count,
         'seats': seats,
         'subtotal': subtotal,
+        'feePerTicket': fee_per_ticket,
         'fee': fee,
         'amount': subtotal + fee,
     }

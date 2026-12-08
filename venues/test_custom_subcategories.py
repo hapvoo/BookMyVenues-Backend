@@ -85,8 +85,8 @@ class SubCategoryRulesTests(APITestCase):
         ensure('Party hall', 'Kids Zone')
         self.assertEqual(CustomSubCategory.objects.count(), 2)
 
-    def test_categories_without_a_list_are_refused(self):
-        for category in ('Private theatre', 'Resort', 'Rooftop Lounge', ''):
+    def test_unknown_categories_are_refused(self):
+        for category in ('Rooftop Lounge', '', 'Others'):
             with self.assertRaises(SubCategoryError, msg=category):
                 ensure(category, 'Cricket Nets')
 
@@ -182,12 +182,35 @@ class VendorRegistrationTests(_Base):
         self.assertEqual(response.status_code, 400)
         self.assertIn('was not accepted', response.data['message'])
 
-    def test_custom_names_only_under_categories_with_a_list(self):
-        data = copy.deepcopy(FULL_DATA)
-        data['details'] = {**data['details'], 'primaryCategory': 'Resort', 'customSubCategories': ['Treehouse']}
-        response = self.submit(VenueDraft.objects.create(vendor=self.vendor, data=data))
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(CustomSubCategory.objects.count(), 0)
+    def test_newly_enabled_types_submit_and_publish_under_the_correct_category(self):
+        for venue_type, category in (
+            ('Resort', 'Resort'), ('Private Theatre', 'Private theatre'), ('Open Theatre', 'Open-air theatre'),
+        ):
+            with self.subTest(venue_type=venue_type):
+                name = 'Treehouse Experience'
+                data = copy.deepcopy(FULL_DATA)
+                data['payout']['agreedToTerms'] = True
+                data['details'].update(primaryCategory=venue_type, subCategories={name: True},
+                                       customSubCategories=[name])
+                draft = VenueDraft.objects.create(vendor=self.vendor, data=data)
+                response = self.submit(draft)
+                self.assertEqual(response.status_code, 200, response.data)
+                row = CustomSubCategory.objects.get(category=category, name=name)
+                self.assertEqual(row.status, 'pending')
+
+                response = self.client.post('/api/vendors/me/listings', {
+                    'id': str(draft.pk), 'name': venue_type, 'category': category, 'price': '800',
+                    'detail': {'primaryCategory': venue_type, 'occasions': [name], 'customSubCategories': [name]},
+                }, format='json')
+                self.assertEqual(response.status_code, 201, response.data)
+                Listing.objects.filter(pk=draft.pk).update(status=Listing.Status.LIVE)
+                public = APIClient()
+                self.assertNotIn(name, public.get(f'/api/venues/{draft.pk}').data['subCategories'])
+                self.assertEqual(self.admin_client.patch(f'/api/admin/subcategories/{row.pk}',
+                                                         {'status': 'approved'}, format='json').status_code, 200)
+                cache.clear()
+                self.assertIn(name, public.get(f'/api/venues/{draft.pk}').data['subCategories'])
+                self.assertIn(name, public.get('/api/subcategories').data['categories'][category])
 
     def test_publish_records_names_the_submit_never_saw(self):
         draft = VenueDraft.objects.create(vendor=self.vendor, data=sports_draft_data())

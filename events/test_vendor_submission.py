@@ -6,12 +6,13 @@ import datetime
 import uuid
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 from rest_framework.test import APIClient
 
 from bookings.slots import today_ist
-from venues.models import Listing
+from venues.models import CustomSubCategory, Listing
 
 from .models import Event, EventOrder
 from .tests import (
@@ -73,6 +74,64 @@ class VendorSubmissionTests(EventTestCase):
         listing = self.client_v.get(reverse('vendor-events')).data
         self.assertTrue(listing['canCreate'])
         self.assertIn(str(event.pk), [e['id'] for e in listing['events']])
+
+    def test_custom_category_has_its_own_approval_and_public_filter(self):
+        result = self.submit(category='Others', customCategory='  Open   Mic ')
+        self.assertEqual(result.status_code, 201, result.data)
+        event = Event.objects.get(pk=result.data['event']['id'])
+        row = event.custom_category
+        self.assertEqual((row.category, row.name, row.status), ('Events', 'Open Mic', 'pending'))
+        self.assertEqual(result.data['event']['categoryStatus'], 'pending')
+        admin = admin_client(make_admin())
+        url = reverse('admin-event', args=[event.pk])
+        self.assertEqual(admin.patch(url, {'status': 'publish'}, format='json').status_code, 200)
+
+        public = APIClient()
+        detail_url = reverse('public-event-detail', args=[event.slug])
+        list_url = reverse('public-event-list')
+        self.assertEqual(public.get(detail_url).data['category'], 'Other')
+        self.assertEqual(public.get(list_url, {'q': 'Open Mic'}).data['total'], 0)
+        self.assertNotIn('Open Mic', public.get('/api/config').data['eventCategories'])
+        self.assertEqual(public.get('/api/subcategories').data['categories'], {})
+        requests = admin.get('/api/admin/subcategories', {'category': 'Events', 'status': 'pending'})
+        self.assertEqual(requests.data['subCategories'][0]['id'], row.id)
+
+        self.assertEqual(admin.patch(f'/api/admin/subcategories/{row.id}', {'status': 'approved'},
+                                     format='json').status_code, 200)
+        cache.clear()
+        self.assertEqual(public.get(detail_url).data['category'], 'Open Mic')
+        self.assertIn('Open Mic', public.get('/api/config').data['eventCategories'])
+        self.assertEqual(public.get(list_url, {'category': 'Open Mic'}).data['total'], 1)
+        selected = self.submit(name='Another showcase', category='Open Mic')
+        self.assertEqual(selected.status_code, 201, selected.data)
+        self.assertEqual(Event.objects.get(pk=selected.data['event']['id']).custom_category_id, row.id)
+
+    def test_others_rejects_blank_invalid_builtin_and_existing_names(self):
+        self.assertEqual(self.submit(category='Others', customCategory='Open Mic').status_code, 201)
+        for name in ('', '1234', '<Mic>', 'DJ-Night', 'navratri', 'OPEN-MIC'):
+            with self.subTest(name=name):
+                invalid = self.submit(category='Others', customCategory=name)
+                self.assertEqual(invalid.status_code, 400, invalid.data)
+                self.assertEqual(invalid.data['code'], 'EVENT_CATEGORY_INVALID')
+        self.assertEqual(CustomSubCategory.objects.count(), 1)
+        self.assertEqual(Event.objects.count(), 1)
+
+    def test_an_admin_creates_and_edits_an_approved_custom_category(self):
+        admin = admin_client(make_admin())
+        result = admin.post(reverse('admin-events'), payload(
+            category='Others', customCategory='Poetry Showcase', status='publish',
+        ), format='json')
+        self.assertEqual(result.status_code, 201, result.data)
+        row = result.data['event']
+        self.assertEqual((row['category'], row['categoryStatus']), ('Poetry Showcase', 'approved'))
+        url = reverse('admin-event', args=[row['id']])
+        result = admin.patch(url, {'category': 'Others', 'customCategory': 'Film Showcase'}, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data['event']['category'], 'Film Showcase')
+        self.assertTrue(CustomSubCategory.objects.get(name='Film Showcase').created_by_admin)
+        result = admin.patch(url, {'category': 'Concert'}, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertIsNone(Event.objects.get(pk=row['id']).custom_category_id)
 
     def test_the_body_cannot_choose_owner_status_promotion_or_organiser(self):
         r = self.submit(status='live', publish=True, featured=True, vendor=self.other.id,

@@ -7,11 +7,13 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .subcategories import approved_names
+from .subcategories import EVENT_CATEGORY_GROUP, approved_names
 
 
 class PublicSubCategoriesView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        return Response({'categories': approved_names()})
+        categories = approved_names()
+        categories.pop(EVENT_CATEGORY_GROUP, None)
+        return Response({'categories': categories})

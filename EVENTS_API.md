@@ -103,25 +103,25 @@ Never cached. 400 bad/past date · 404 unknown event or date.
 
 ```json
 { "items": [{ "key","label","qty","price","seatsPerTicket","subtotal" }],
-  "ticketCount": 3, "seats": 3, "subtotal": 1250, "fee": 20,
-  "amount": 1270, "remaining": 188 }
+  "ticketCount": 3, "seats": 3, "subtotal": 1250, "feePerTicket": 20,
+  "fee": 60, "amount": 1310, "remaining": 188 }
 ```
 
-The booking screen shows **this** breakdown. Prices come from the event's own
-`TicketType` rows and the fee from `Settings.effective_fee()` — the same value
-`GET /api/config` serves, so the quote and the charge cannot disagree.
+The checkout displays the server breakdown. The convenience fee is
+`ticketCount × Settings.effective_fee()`. A ticket that admits multiple people
+counts once for fees, and each admission counts toward capacity.
 
 ### 2.2 Create order
-`POST /api/events/payments/order` — same body as the quote; `amount` optional
-and only **cross-checked** (mismatch → `400 AMOUNT_MISMATCH` with
-`expectedAmount`), never used.
+`POST /api/events/payments/order` accepts the quote request fields plus the
+optional quoted `amount` and `fee`. A mismatch returns
+`400 AMOUNT_MISMATCH` with `expectedAmount`.
 
 Reprices server-side, locks the date row, holds the seats as a
 `payment_pending` order for 30 minutes, and creates the Razorpay order:
 
 ```json
-{ "orderId", "keyId", "amount": 127000, "eventOrderId": "eo_…",
-  "breakdown": { "items", "subtotal", "fee", "amount" } }
+{ "orderId", "keyId", "amount": 131000, "eventOrderId": "eo_…",
+  "breakdown": { "items", "ticketCount", "seats", "subtotal", "feePerTicket", "fee", "amount" } }
 ```
 
 - **409 `SOLD_OUT`** — not enough seats; the body carries `remaining`
@@ -256,7 +256,11 @@ server-side, with `{ reason }` recorded when supplied.
 
 ## 5. Config
 
-`GET /api/config` gains `eventCategories: ["Navaratri", "Dandiya", …]`.
+`GET /api/config` returns the built-in and approved custom `eventCategories`.
+Event forms submit a new name as `{"category": "Others", "customCategory": "Open Mic"}`.
+Vendor proposals appear in the Events group of Super Admin's category approvals.
+Published events use the Other label until their custom category is approved.
+Categories created by Super Admin are approved on save.
 
 Kept **separate** from `categories` (the venue taxonomy) on purpose: merging
 them would offer "Navaratri" as a venue type in the registration wizard and

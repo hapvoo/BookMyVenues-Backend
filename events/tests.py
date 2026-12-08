@@ -22,6 +22,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
+from adminpanel.models import Settings
 from bookings.slots import today_ist
 from venues.models import Listing
 
@@ -305,21 +306,47 @@ class TicketPricingTests(EventTestCase):
                 reverse('event-payment-order'), payload, format='json'
             )
 
-    def test_the_brief_example_prices_correctly(self):
-        # Customer B: 3 adult + 1 child = 1500 + 250 = 1750, plus the â‚¹20 fee.
-        response = self.order(tickets={'adult': 3, 'child': 1})
-        self.assertEqual(response.status_code, 201)
-        breakdown = response.data['breakdown']
-        self.assertEqual(breakdown['subtotal'], 1750)
-        self.assertEqual(breakdown['fee'], 20)
-        self.assertEqual(breakdown['amount'], 1770)
-        self.assertEqual(response.data['amount'], 177000)   # paise
+    def test_quotes_and_orders_charge_the_configured_fee_for_every_ticket(self):
+        # Adult tickets admit two people each. Capacity and pricing count different things.
+        TicketType.objects.filter(event=self.event, key='adult').update(seats_per_ticket=2)
+        cases = [
+            (1, {'adult': 1}, 500, 1),
+            (1, {'adult': 2}, 1000, 2),
+            (1, {'adult': 5}, 2500, 5),
+            (1, {'adult': 2, 'child': 3}, 1750, 5),
+            (35, {'adult': 2, 'child': 3}, 1750, 175),
+            (0, {'adult': 1, 'child': 1}, 750, 0),
+        ]
+        settings = Settings.load()
+        for index, (per_ticket, tickets, subtotal, fee) in enumerate(cases):
+            with self.subTest(per_ticket=per_ticket, tickets=tickets):
+                settings.booking_fee = per_ticket
+                settings.save()
+                payload = {'eventId': str(self.event.pk), 'eventDateId': self.date.pk, 'tickets': tickets}
+                quote = self.client.post(reverse('event-quote'), payload, format='json')
+                self.assertEqual(quote.status_code, 200, quote.data)
+                remaining = quote.data.pop('remaining')
+                self.assertGreater(remaining, 0)
+                self.assertEqual((quote.data['subtotal'], quote.data['feePerTicket'], quote.data['fee']),
+                                 (subtotal, per_ticket, fee))
+                self.assertEqual(quote.data['amount'], subtotal + fee)
+                with patch('events.payments.create_order', return_value=f'order_fee_{index}') as gateway:
+                    response = self.client.post(reverse('event-payment-order'), {
+                        **payload, 'amount': quote.data['amount'], 'fee': fee,
+                    }, format='json')
+                self.assertEqual(response.status_code, 201, response.data)
+                gateway.assert_called_once_with(subtotal + fee, receipt=self.customer.phone)
+                self.assertEqual(response.data['breakdown'], quote.data)
+                self.assertEqual(response.data['amount'], (subtotal + fee) * 100)
+                order = EventOrder.objects.get(pk=response.data['eventOrderId'])
+                self.assertEqual((order.fee, order.amount), (fee, subtotal + fee))
+                self.assertEqual(order.seats, 2 * tickets.get('adult', 0) + tickets.get('child', 0))
 
     def test_a_tampered_total_is_refused_with_the_real_one(self):
         response = self.order(tickets={'adult': 2}, amount=1)
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.data['code'], 'AMOUNT_MISMATCH')
-        self.assertEqual(response.data['expectedAmount'], 1020)
+        self.assertEqual(response.data['expectedAmount'], 1040)
 
     def test_the_stored_order_uses_server_prices_not_the_request(self):
         self.order(
@@ -329,31 +356,26 @@ class TicketPricingTests(EventTestCase):
         order = EventOrder.objects.get()
         self.assertEqual(order.items[0]['price'], 500)
         self.assertEqual(order.subtotal, 1000)
-        self.assertEqual(order.amount, 1020)
+        self.assertEqual(order.amount, 1040)
 
-    def test_the_quote_matches_what_the_order_charges(self):
-        quote = self.client.post(
-            reverse('event-quote'),
-            {
-                'eventId': str(self.event.id),
-                'eventDateId': self.date.id,
-                'tickets': {'adult': 3, 'child': 1},
-            },
-            format='json',
-        )
-        self.assertEqual(quote.status_code, 200)
-        order = self.order(tickets={'adult': 3, 'child': 1})
-        self.assertEqual(quote.data['amount'], order.data['breakdown']['amount'])
+    def test_a_changed_fee_requires_a_fresh_quote_before_payment(self):
+        settings = Settings.load()
+        settings.booking_fee = 1
+        settings.save()
+        response = self.order(tickets={'adult': 2}, amount=1040, fee=40)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'AMOUNT_MISMATCH')
+        self.assertEqual(response.data['expectedAmount'], 1002)
+        self.assertFalse(EventOrder.objects.exists())
 
-    def test_the_fee_follows_the_admin_setting(self):
-        from adminpanel.models import Settings
-        settings_obj = Settings.load()
-        settings_obj.booking_fee = 35
-        settings_obj.fee_date = ''
-        settings_obj.save()
-        response = self.order(tickets={'adult': 1})
-        self.assertEqual(response.data['breakdown']['fee'], 35)
-        self.assertEqual(response.data['breakdown']['amount'], 535)
+    def test_the_quote_rejects_a_selection_over_capacity(self):
+        self.date.capacity = 1
+        self.date.save()
+        response = self.client.post(reverse('event-quote'), {
+            'eventId': str(self.event.pk), 'eventDateId': self.date.pk, 'tickets': {'adult': 2},
+        }, format='json')
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertEqual(response.data['code'], 'SOLD_OUT')
 
     def test_a_max_per_order_cap_is_enforced(self):
         TicketType.objects.filter(event=self.event, key='adult').update(max_per_order=2)
@@ -1191,12 +1213,38 @@ class PaymentVerificationTests(EventTestCase):
         )
 
     def test_a_valid_signature_confirms_the_tickets(self):
+        settings = Settings.load()
+        settings.booking_fee = 35
+        settings.save()
         response = self.verify()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['order']['status'], 'confirmed')
         order = EventOrder.objects.get(pk=self.order_id)
         self.assertEqual(order.status, 'confirmed')
         self.assertEqual(order.razorpay_payment_id, 'pay_1')
+        self.assertEqual((response.data['order']['fee'], response.data['order']['amount']), (60, 1310))
+        self.assertTrue(response.data['order']['invoiceNumber'])
+
+        vendor = auth(self.vendor).get(reverse('vendor-event-detail', args=[self.event.pk]))
+        self.assertEqual(vendor.data['event']['revenue'], 1250)
+        from reports.admin_reports import payments_report
+        sheets, _ = payments_report({'from': None, 'to': None})
+        self.assertEqual(sheets[2].rows[0][8:12], [3, 1250, 60, 1310])
+
+    def test_a_late_capture_refunds_the_frozen_per_ticket_total(self):
+        from .payments import handle_event_webhook
+        from reports.admin_reports import payments_report
+
+        self.client.delete(reverse('cancel-event-order', args=[self.order_id]))
+        with patch('events.payments.refund_payment', return_value='rfnd_new') as refund:
+            handle_event_webhook('payment.captured', {
+                'order_id': self.gateway_order, 'id': 'pay_new', 'amount': 131000,
+            })
+        refund.assert_called_once_with('pay_new', 1310)
+        order = EventOrder.objects.get(pk=self.order_id)
+        self.assertEqual((order.status, order.fee, order.refund_amount), ('refunded', 60, 1310))
+        sheets, _ = payments_report({'from': None, 'to': None})
+        self.assertEqual(sheets[3].rows[0][8], 1310)
 
     def test_a_forged_signature_confirms_nothing(self):
         response = self.verify(sig='0' * 64)
@@ -1360,7 +1408,7 @@ class EventWebhookTests(EventTestCase):
         EventOrder.objects.filter(pk=self.order.pk).update(status='cancelled')
         with patch('events.payments.refund_payment', return_value='rfnd_1') as refund:
             self.post(self.captured())
-        refund.assert_called_once()
+        refund.assert_called_once_with('pay_hook_1', 1020)
         self.order.refresh_from_db()
         self.assertEqual(self.order.status, 'refunded')
         self.assertEqual(self.order.refund_amount, 1020)

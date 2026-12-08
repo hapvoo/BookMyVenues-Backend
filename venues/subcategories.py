@@ -41,11 +41,9 @@ MAX_NAME = 40
 MIN_NAME = 2
 MAX_PER_VENUE = 10
 
-# Wizard venue types whose form has a sub-category list to extend (the
-# CategoryPanel grids). Theatres and resorts have none; "Others" venues type
-# their own free-form sub-categories already.
-SUPPORTED_TYPES = ('Private Hall', 'Playzone', 'Playstation', 'Gym', 'Big Screen Surprise')
-SUPPORTED_CATEGORIES = tuple(VENUE_TYPES[t] for t in SUPPORTED_TYPES)
+SUPPORTED_CATEGORIES = tuple(dict.fromkeys(category for category in VENUE_TYPES.values() if category))
+EVENT_CATEGORY_GROUP = 'Events'
+REVIEW_CATEGORIES = (*SUPPORTED_CATEGORIES, EVENT_CATEGORY_GROUP)
 
 # Plain words and the punctuation real sub-category names use
 # ("Seminar & Meetings", "CrossFit / Functional Training", "Kids' Party").
@@ -63,24 +61,24 @@ class SubCategoryError(ValueError):
     to the vendor / admin as-is."""
 
 
-def clean_name(raw):
+def clean_name(raw, *, label='sub-category'):
     """The tidy display name, or SubCategoryError when it is empty, too long
     or not a plausible name."""
-    name = ' '.join(str(raw or '').split())
+    name = ' '.join(raw.split()) if isinstance(raw, str) else ''
     if not name:
-        raise SubCategoryError('Enter a sub-category name.')
+        raise SubCategoryError(f'Enter a name for the {label}.')
     if len(name) < MIN_NAME:
-        raise SubCategoryError('A sub-category name needs at least 2 characters.')
+        raise SubCategoryError(f'The {label} name needs at least {MIN_NAME} characters.')
     if len(name) > MAX_NAME:
-        raise SubCategoryError(f'Keep the sub-category name under {MAX_NAME} characters.')
+        raise SubCategoryError(f'The {label} name can have at most {MAX_NAME} characters.')
     if not any(ch.isalpha() for ch in name):
-        raise SubCategoryError('A sub-category name must contain letters.')
+        raise SubCategoryError(f'The {label} name must contain letters.')
     if any(not (ch.isalnum() or ch in _ALLOWED_PUNCTUATION) for ch in name):
         raise SubCategoryError(
-            'Use letters, numbers, spaces and & / - \' . ( ) + , only in a sub-category name.'
+            f'Use letters, numbers, spaces and & / - \' . ( ) + , only in the {label} name.'
         )
     if _normalise(name) in _RESERVED:
-        raise SubCategoryError('Type the actual sub-category name instead of "Others".')
+        raise SubCategoryError(f'Enter the actual {label} name.')
     return name
 
 
@@ -91,8 +89,7 @@ def name_key(name):
 
 def category_for_type(venue_type):
     """Wizard venue type ('Playzone') or stored category ('Play zone') →
-    the canonical category custom names attach to, or '' when it has no
-    sub-category list to extend (theatres, resorts, "Others")."""
+    the canonical category custom names attach to, or '' for unknown types."""
     text = str(venue_type or '').strip()
     if not text or text.lower() == OTHERS.lower():
         return ''
@@ -104,6 +101,9 @@ def builtin_match(category, name):
     """The built-in sub-category this name already is, else ''. Exact matches
     only (spelling, known aliases) — never the catalogue's fuzzy prefix match,
     so "Cricket" is not swallowed by "Box Cricket"."""
+    if category == EVENT_CATEGORY_GROUP:
+        from events.catalog import builtin_event_category
+        return builtin_event_category(name)
     options = CATEGORIES.get(category, [])
     key = name_key(name)
     for option in options:
@@ -191,7 +191,7 @@ def _approve(row, reviewer):
     row.save(update_fields=['status', 'reviewed_by', 'reviewed_at', 'updated_at'])
 
 
-def ensure(category, raw_name, *, user=None, by_admin=False, reviewer=''):
+def ensure(category, raw_name, *, user=None, by_admin=False, reviewer='', new_only=False):
     """Find or create one custom sub-category. Returns (row, created) — row
     is None when the name is really a built-in one.
 
@@ -201,10 +201,14 @@ def ensure(category, raw_name, *, user=None, by_admin=False, reviewer=''):
     """
     from .models import CustomSubCategory
 
-    if category not in SUPPORTED_CATEGORIES:
+    if category not in REVIEW_CATEGORIES:
         raise SubCategoryError('This category has no sub-categories to add to.')
-    name = clean_name(raw_name)
-    if builtin_match(category, name):
+    label = 'event category' if category == EVENT_CATEGORY_GROUP else 'sub-category'
+    name = clean_name(raw_name, label=label)
+    builtin = builtin_match(category, name)
+    if builtin:
+        if new_only:
+            raise SubCategoryError(f'"{builtin}" already exists. Choose it from the category list.')
         return None, False
     key = name_key(name)
 
@@ -228,12 +232,15 @@ def ensure(category, raw_name, *, user=None, by_admin=False, reviewer=''):
             row = CustomSubCategory.objects.get(category=category, name_key=key)
 
     if not created:
+        if new_only:
+            raise SubCategoryError(
+                f'"{row.name}" already exists. Choose a listed category or enter a different name.'
+            )
         if by_admin and row.status != CustomSubCategory.Status.APPROVED:
             _approve(row, reviewer)
         elif not by_admin and row.status == CustomSubCategory.Status.REJECTED:
             raise SubCategoryError(
-                f'"{row.name}" was not accepted as a sub-category. '
-                'Remove it and choose another.'
+                f'"{row.name}" was not accepted as a {label}. Choose another name.'
             )
     invalidate()
     return row, created
@@ -248,10 +255,7 @@ def register_from_details(details, *, user=None, by_admin=False, reviewer=''):
         return []
     category = category_for_type((details or {}).get('primaryCategory'))
     if not category:
-        raise SubCategoryError(
-            'Custom sub-categories can only be added under Celebrate (Private Hall), '
-            'Sports, Gaming, Fitness or Big Screen Surprise.'
-        )
+        raise SubCategoryError('Choose a supported venue type for these custom sub-categories.')
     cleaned, seen = [], set()
     for raw in names:
         name = clean_name(raw)

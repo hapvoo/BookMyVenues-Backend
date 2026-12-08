@@ -132,35 +132,36 @@ def _popular_hours(kept, today):
     ]
 
 
-def _events_summary(user):
+def _events_summary(user, paid_orders):
+    from collections import Counter
     from events.inventory import seats_sold
-    from events.models import Event, EventOrder
+    from events.models import Event
 
     today = today_ist()
     events = Event.objects.filter(vendor=user).exclude(status=Event.Status.DELETED)
-    sold = remaining = upcoming_dates = 0
+    paid_seats = Counter()
+    for order in paid_orders:
+        paid_seats[order.event_id] += order.seats
+    remaining = upcoming_dates = 0
     rows = []
     for event in events.prefetch_related('dates'):
-        event_sold = event_remaining = 0
+        event_remaining = 0
         for event_date in event.dates.all():
             count = seats_sold(event_date)
-            event_sold += count
             if event_date.date >= today:
                 upcoming_dates += 1
                 if event_date.capacity is not None:   # unlimited nights add nothing
                     event_remaining += max(0, event_date.capacity - count)
-        sold += event_sold
         remaining += event_remaining
         rows.append({'id': str(event.id), 'name': event.name, 'status': event.status,
-                     'seatsSold': event_sold, 'seatsRemaining': event_remaining})
-    orders = EventOrder.objects.filter(event__vendor=user, status='confirmed')
+                     'seatsSold': paid_seats[event.id], 'seatsRemaining': event_remaining})
     rows.sort(key=lambda r: -r['seatsSold'])
     return {
         'count': len(rows),
-        'seatsSold': sold,
+        'seatsSold': sum(paid_seats.values()),
         'seatsRemaining': remaining,
         'upcomingDates': upcoming_dates,
-        'ticketRevenue': sum(o.subtotal for o in orders),
+        'ticketRevenue': sum(o.subtotal for o in paid_orders),
         'top': rows[:TOP_N],
     }
 
@@ -183,7 +184,7 @@ def _ratings_summary(user):
     }
 
 
-def vendor_analytics(user, listings):
+def vendor_analytics(user, listings, *, paid_orders):
     """The analytics block for one vendor. `listings` = their non-deleted
     listings (the dashboard already loaded them)."""
     today = today_ist()
@@ -233,7 +234,7 @@ def vendor_analytics(user, listings):
         ],
         'popularHours': _popular_hours(kept, today),
         'occupancy': _occupancy(listings, kept, today),
-        'events': _events_summary(user),
+        'events': _events_summary(user, paid_orders),
         'ratings': _ratings_summary(user),
         'windows': {'popularDays': POPULAR_DAYS, 'occupancyDays': OCCUPANCY_DAYS},
     }

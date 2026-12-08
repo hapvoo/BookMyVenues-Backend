@@ -634,11 +634,12 @@ def event_row(event, sold_by_date=None, order_stats=None):
         orders = confirmed.count()
 
     prices = [t.price for t in event.ticket_types.all() if t.is_active]
+    from events.catalog import category_for_editor
     return {
         'id': str(event.id),
         'slug': event.slug,
         'name': event.name,
-        'category': event.category,
+        **category_for_editor(event),
         'status': event.status,
         # Events are admin-created now and carry NO vendor. `vendor` stays in
         # the payload (the panel renders a "who runs it" column) but reads the
@@ -705,7 +706,7 @@ def format_events():
     events = list(
         Event.objects.exclude(status=Event.Status.DELETED)
         .select_related('vendor')
-        .prefetch_related('dates', 'ticket_types')
+        .select_related('custom_category').prefetch_related('dates', 'ticket_types')
     )
     if not events:
         return []

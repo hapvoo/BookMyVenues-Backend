@@ -21,7 +21,6 @@ from django.utils.text import slugify
 from bookings.slots import SlotError, parse_date, today_ist
 from venues.models import Listing
 
-from .catalog import canonical_event_category
 from .inventory import seats_sold
 from .location import clean_maps_link, resolve_maps_link
 from .models import Event, EventDate, EventOrder, TicketType
@@ -200,11 +199,6 @@ def apply_core_fields(event, body, *, creating, listing_owner=None):
         event.name = name
     if creating or 'description' in body:
         event.description = text(body.get('description'), 5000)
-    if creating or 'category' in body:
-        category = canonical_event_category(body.get('category'))
-        if creating and not category:
-            raise SlotError('An event category is required (e.g. Navaratri).')
-        event.category = category
     if creating or 'posterUrl' in body or 'poster' in body:
         event.poster_url = text(body.get('posterUrl') or body.get('poster'), 500)
     if 'gallery' in body:

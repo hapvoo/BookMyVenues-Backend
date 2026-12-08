@@ -120,6 +120,23 @@ def date_is_sellable(event, event_date, today=None):
     return True, ''
 
 
+def check_seats(event, event_date, seats, *, exclude_order_id=None):
+    """Validate the requested seats and return the remaining capacity."""
+    ok, message = date_is_sellable(event, event_date)
+    if not ok:
+        raise InventoryError(message, code='DATE_UNAVAILABLE')
+    remaining = seats_remaining(event_date, exclude_order_id)
+    if remaining is not None and seats > remaining:
+        raise InventoryError(
+            'Only {} ticket{} left for this date.'.format(
+                remaining, '' if remaining == 1 else 's'
+            ) if remaining else 'This event date is sold out.',
+            code='SOLD_OUT',
+            remaining=remaining,
+        )
+    return remaining
+
+
 @transaction.atomic
 def reserve_seats(event, event_date_id, seats, *, exclude_order_id=None):
     """Lock the date and confirm `seats` capacity units are available.
@@ -140,9 +157,7 @@ def reserve_seats(event, event_date_id, seats, *, exclude_order_id=None):
         # Unlimited: registrations never wait on each other — no row lock,
         # nothing to count. (The per-order ticket limit is checked when the
         # order is priced.)
-        ok, message = date_is_sellable(event, plain)
-        if not ok:
-            raise InventoryError(message, code='DATE_UNAVAILABLE')
+        check_seats(plain.event, plain, seats, exclude_order_id=exclude_order_id)
         return plain
 
     locked = (
@@ -150,21 +165,7 @@ def reserve_seats(event, event_date_id, seats, *, exclude_order_id=None):
         .select_related('event')
         .get(pk=event_date_id, event=event)
     )
-    ok, message = date_is_sellable(event, locked)
-    if not ok:
-        raise InventoryError(message, code='DATE_UNAVAILABLE')
-
-    remaining = seats_remaining(locked, exclude_order_id)
-    if remaining is None:          # made unlimited a moment ago
-        return locked
-    if seats > remaining:
-        raise InventoryError(
-            'Only {} ticket{} left for this date.'.format(
-                remaining, '' if remaining == 1 else 's'
-            ) if remaining else 'This event date is sold out.',
-            code='SOLD_OUT',
-            remaining=remaining,
-        )
+    check_seats(locked.event, locked, seats, exclude_order_id=exclude_order_id)
     return locked
 
 

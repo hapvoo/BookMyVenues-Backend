@@ -26,26 +26,6 @@ BEFORE = [
     # exist before these changes either.
     ('offerings', None),
 ]
-AFTER = [
-    # 0020 (vendor replies) is today's Rating model: reading the migrated rows
-    # back with it needs its columns, and an old rating must come out with
-    # no reply. 0021/0022 + events 0006 (invoice numbers, paid_at) are
-    # today's Booking / EventOrder: an old booking must come out with its id
-    # and payment reference unchanged, a fresh invoice number, and NO
-    # invented payment time.
-    # 0023 (Booking.kind) is today's Booking too: an old booking must come
-    # out as an ordinary slot booking (kind '').
-    # 0024 (Booking.hold_expires_at) and events 0007 (nullable = unlimited
-    # EventDate.capacity) are today's models as well: an old booking comes
-    # out with no stored hold end (holds.py falls back to created_at).
-    # Existing events and venues have no recorded public modification date
-    # until their first public edit after these migrations.
-    ('bookings', '0024_booking_hold_expires_at'),
-    ('events', '0010_public_updated_at'),
-    ('venues', '0012_listing_slug_alias'),
-    ('adminpanel', '0003_settings_homepage'),
-    ('offerings', '0001_initial'),
-]
 
 
 class MigrationPreservesDataTests(TransactionTestCase):
@@ -77,6 +57,7 @@ class MigrationPreservesDataTests(TransactionTestCase):
         Booking = old.get_model('bookings', 'Booking')
         Rating = old.get_model('bookings', 'Rating')
         Event = old.get_model('events', 'Event')
+        EventOrder = old.get_model('events', 'EventOrder')
         Settings = old.get_model('adminpanel', 'Settings')
 
         vendor = User.objects.create(phone='9000000801', name='V', email='v801@example.com', role='vendor')
@@ -96,17 +77,28 @@ class MigrationPreservesDataTests(TransactionTestCase):
         Settings.objects.create(pk=1, booking_fee=20, banners=banners)
         event_id = uuid.uuid4()
         Event.objects.create(
-            id=event_id, slug='old-night', name='Old Night', start_time=datetime.time(18),
+            id=event_id, slug='old-night', name='Old Night', category='Legacy Showcase', start_time=datetime.time(18),
             end_time=datetime.time(22), status='live', featured=True,
         )
+        event_order = EventOrder.objects.create(
+            id='eo_legacy', event_id=event_id, user=customer, event_name='Old Night',
+            event_category='Legacy Showcase', date=datetime.date(2026, 1, 5),
+            seats=2, ticket_count=2, subtotal=1000, fee=20, amount=1020,
+            status='confirmed', razorpay_payment_id='pay_legacy_event',
+        )
+        # Give the earlier booking a distinct timestamp even on clocks that
+        # return the same time for both inserts.
+        Booking.objects.filter(pk='bk_3f8a92c1d04e').update(
+            created_at=event_order.created_at - datetime.timedelta(seconds=1),
+        )
 
-        self.migrate(AFTER)
+        self.migrate([])
 
         from adminpanel.homepage import active_banners
         from adminpanel.models import Settings as NewSettings
         from bookings.models import Booking as NewBooking, Rating as NewRating
         from bookings.ratings import venue_rating
-        from events.models import Event as NewEvent
+        from events.models import Event as NewEvent, EventOrder as NewEventOrder
         from venues.models import Listing as NewListing
 
         listing = NewListing.objects.get(pk=listing_id)
@@ -134,3 +126,8 @@ class MigrationPreservesDataTests(TransactionTestCase):
         self.assertEqual((event.featured, event.featured_order, event.featured_from), (True, None, None))
         self.assertEqual(event.maps_link_resolved, {})
         self.assertIsNone(event.public_updated_at)
+        self.assertEqual(event.category, 'Legacy Showcase')
+        self.assertIsNone(event.custom_category_id)
+        order = NewEventOrder.objects.get(pk='eo_legacy')
+        self.assertEqual((order.ticket_count, order.subtotal, order.fee, order.amount), (2, 1000, 20, 1020))
+        self.assertEqual(order.razorpay_payment_id, 'pay_legacy_event')

@@ -19,7 +19,8 @@ from rest_framework.response import Response
 
 from venues.models import CustomSubCategory
 from venues.subcategories import (
-    SUPPORTED_CATEGORIES,
+    EVENT_CATEGORY_GROUP,
+    REVIEW_CATEGORIES,
     SubCategoryError,
     builtin_match,
     category_for_type,
@@ -31,6 +32,7 @@ from venues.subcategories import (
 )
 
 from .auth import detail
+from .models import Settings
 from .views import _AdminWriteView, record_audit
 
 _STATUSES = {choice for choice, _ in CustomSubCategory.Status.choices}
@@ -38,6 +40,12 @@ _STATUSES = {choice for choice, _ in CustomSubCategory.Status.choices}
 
 def _admin_name(request):
     return getattr(request.user, 'name', '') or getattr(request.user, 'phone', '') or 'admin'
+
+
+def _review_category(value):
+    if str(value or '').strip().lower() == EVENT_CATEGORY_GROUP.lower():
+        return EVENT_CATEGORY_GROUP
+    return category_for_type(value)
 
 
 class AdminSubCategoriesView(_AdminWriteView):
@@ -50,10 +58,10 @@ class AdminSubCategoriesView(_AdminWriteView):
             rows = rows.filter(status=wanted)
         category = request.query_params.get('category')
         if category:
-            rows = rows.filter(category=category_for_type(category) or category)
+            rows = rows.filter(category=_review_category(category) or category)
         return Response({
             'subCategories': [row_payload(r, for_admin=True) for r in rows.order_by('category', 'name')[:1000]],
-            'categories': list(SUPPORTED_CATEGORIES),
+            'categories': list(REVIEW_CATEGORIES),
             'counts': {
                 s: CustomSubCategory.objects.filter(status=s).count() for s in sorted(_STATUSES)
             },
@@ -61,14 +69,14 @@ class AdminSubCategoriesView(_AdminWriteView):
 
     def post(self, request):
         body = self._body(request)
-        category = category_for_type(body.get('category'))
+        category = _review_category(body.get('category'))
         if not category:
             return detail(
-                'Choose Private Hall, Sports, Gaming, Fitness or Big Screen Surprise.',
+                'Choose a venue type or Events.',
                 status.HTTP_400_BAD_REQUEST,
             )
         try:
-            name = clean_name(body.get('name'))
+            name = clean_name(body.get('name'), label='event category' if category == EVENT_CATEGORY_GROUP else 'sub-category')
         except SubCategoryError as error:
             return detail(str(error), status.HTTP_400_BAD_REQUEST)
         builtin = builtin_match(category, name)
@@ -89,9 +97,11 @@ class AdminSubCategoriesView(_AdminWriteView):
         )
         record_audit(
             request, 'Added sub-category' if created else 'Approved sub-category',
-            f'{category} → {row.name}', 'created approved' if created else f'was {existing.status}',
+            f'{category} → {row.name}', 'created approved' if created else 'approved existing name',
             target_id=str(row.pk),
         )
+        if category == EVENT_CATEGORY_GROUP:
+            Settings.bump_public_version()
         return Response(
             {'subCategory': row_payload(row, for_admin=True)},
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
@@ -116,7 +126,8 @@ class AdminSubCategoryDetailView(_AdminWriteView):
         new_name = row.name
         if renaming:
             try:
-                new_name = clean_name(body.get('name'))
+                label = 'event category' if row.category == EVENT_CATEGORY_GROUP else 'sub-category'
+                new_name = clean_name(body.get('name'), label=label)
             except SubCategoryError as error:
                 return detail(str(error), status.HTTP_400_BAD_REQUEST)
             if name_key(new_name) != row.name_key:
@@ -148,5 +159,7 @@ class AdminSubCategoryDetailView(_AdminWriteView):
                     ' · '.join(changes), target_id=str(row.pk),
                     reason=body.get('reason'),
                 )
+                if row.category == EVENT_CATEGORY_GROUP:
+                    Settings.bump_public_version()
             invalidate()
         return Response({'subCategory': row_payload(row, for_admin=True)})

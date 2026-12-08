@@ -356,28 +356,25 @@ def _register_record_subcategories(record, request):
     Unit siblings (detail.unitOf) copy their base venue's detail, so they are
     left as they are."""
     from .subcategories import (
-        SubCategoryError, acting_admin, category_for_type, declared_custom, ensure,
+        SubCategoryError, acting_admin, category_for_type, declared_custom, register_from_details,
     )
     detail = record.get('detail')
     if not isinstance(detail, dict) or not declared_custom(detail) or detail.get('unitOf'):
         return record, ''
     category = category_for_type(detail.get('primaryCategory') or record.get('category'))
-    if not category:
-        detail = {**detail, 'customSubCategories': []}
-        return {**record, 'detail': detail}, ''
+    record_category = category_for_type(record.get('category'))
+    if record_category and category != record_category:
+        return record, 'Custom sub-categories must belong to the same venue type as the listing.'
     admin = acting_admin(request)
-    kept = []
     try:
-        for raw in declared_custom(detail):
-            row, _ = ensure(
-                category, raw, user=admin or request.user, by_admin=admin is not None,
-                reviewer=(getattr(admin, 'name', '') or getattr(admin, 'phone', '')) if admin else '',
-            )
-            if row is not None and row.name not in kept:
-                kept.append(row.name)
+        rows = register_from_details(
+            {**detail, 'primaryCategory': category},
+            user=admin or request.user, by_admin=admin is not None,
+            reviewer=(getattr(admin, 'name', '') or getattr(admin, 'phone', '')) if admin else '',
+        )
     except SubCategoryError as error:
         return record, str(error)
-    return {**record, 'detail': {**detail, 'customSubCategories': kept}}, ''
+    return {**record, 'detail': {**detail, 'customSubCategories': [row.name for row in rows]}}, ''
 
 
 class VendorListingPublishView(APIView):

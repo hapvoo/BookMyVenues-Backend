@@ -106,6 +106,9 @@ class Event(models.Model):
     # Navaratri / Dandiya / … — see events/catalog.py. Indexed: the customer
     # Events page filters on it.
     category = models.CharField(max_length=50, blank=True, default='', db_index=True)
+    custom_category = models.ForeignKey(
+        'venues.CustomSubCategory', null=True, blank=True, on_delete=models.PROTECT, related_name='+',
+    )
 
     poster_url = models.URLField(max_length=500, blank=True, default='')
     gallery = models.JSONField(default=list, blank=True)   # [url, …]
@@ -177,7 +180,7 @@ class Event(models.Model):
     public_updated_at = models.DateTimeField(null=True, editable=False)
 
     PUBLIC_FIELDS = {
-        'name', 'slug', 'description', 'category', 'poster_url', 'gallery', 'venue_name', 'address',
+        'name', 'slug', 'description', 'category', 'custom_category_id', 'poster_url', 'gallery', 'venue_name', 'address',
         'locality', 'city', 'latitude', 'longitude', 'maps_link', 'listing_id', 'start_time', 'end_time',
         'booking_opens_on', 'booking_closes_on', 'status', 'organizer_name', 'terms',
     }

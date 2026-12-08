@@ -168,6 +168,23 @@ class PackagePathTests(Fixtures, APITestCase):
 @override_settings(RAZORPAY_KEY_ID='rzp_test_key', RAZORPAY_KEY_SECRET='test_key_secret')
 class QuoteTests(Fixtures, APITestCase):
 
+    def test_configured_platform_fee_is_charged_once_per_venue_booking(self):
+        from adminpanel.models import Settings
+
+        settings = Settings.load()
+        settings.booking_fee = 35
+        settings.save()
+        venue = self.venue({'timings': OPEN_ALL_DAY, 'unitPrices': ['600'],
+                            'addons': [{'name': 'Cake', 'price': '500'}]})
+        slots, addons = ['18:00 – 20:00'], [{'name': 'Cake', 'qty': 5}]
+        response = self.quote(venue, slots, addons)
+        self.assertEqual(response.status_code, 200, response.data)
+        quote = response.data['quote']
+        self.assertEqual((quote['fee'], quote['amount']), (35, 3735))
+        order = self.order(venue, slots, addons, amount=quote['amount'])
+        self.assertEqual(order.status_code, 201, order.data)
+        self.assertEqual(Booking.objects.get().fee, 35)
+
     def test_quote_is_the_order_amount_and_writes_nothing(self):
         detail = {'timings': OPEN_ALL_DAY, 'unitPrices': ['600'],
                   'addons': [{'name': 'Cake', 'price': '500'}]}

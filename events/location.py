@@ -49,7 +49,7 @@ AREAS = {
 # The text fields an event's place can be written in.
 PLACE_FIELDS = ('venue_name', 'address', 'locality', 'city')
 # Plus what a free-text search also looks at.
-SEARCH_FIELDS = ('name', 'category') + PLACE_FIELDS
+SEARCH_FIELDS = ('name', 'public_category') + PLACE_FIELDS
 
 
 def _norm(value):

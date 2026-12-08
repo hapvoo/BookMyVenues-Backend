@@ -33,7 +33,8 @@ from bookings.razorpay_client import (
 )
 from bookings.views import _text
 
-from .inventory import InventoryError, reserve_seats, seats_remaining
+from .catalog import visible_category
+from .inventory import InventoryError, check_seats, reserve_seats
 from .models import Event, EventOrder
 from .pricing import PricingError, quote
 
@@ -97,13 +98,15 @@ def price_order_request(body):
     # The client may send its computed total; it is CROSS-CHECKED, never used.
     # Charging silently differs from what the customer saw would be worse than
     # making them retry, so a genuine mismatch is surfaced with our figure.
-    client_amount = body.get('amount')
-    if client_amount not in (None, ''):
+    for field in ('amount', 'fee'):
+        client_value = body.get(field)
+        if client_value in (None, ''):
+            continue
         try:
-            if int(str(client_amount)) != priced['amount']:
+            if int(str(client_value)) != priced[field]:
                 return None, Response(
                     {
-                        'message': f'Amount mismatch: expected ₹{priced["amount"]}.',
+                        'message': 'Ticket pricing changed. Review the updated total before paying.',
                         'code': 'AMOUNT_MISMATCH',
                         'expectedAmount': priced['amount'],
                     },
@@ -111,7 +114,7 @@ def price_order_request(body):
                 )
         except (TypeError, ValueError):
             return None, _message(
-                'amount must be a number.', status.HTTP_400_BAD_REQUEST
+                f'{field} must be a number.', status.HTTP_400_BAD_REQUEST
             )
 
     return {'event': event, 'event_date': event_date, **priced}, None
@@ -144,6 +147,11 @@ def _resolve_date(event, body):
         return None
 
 
+def order_breakdown(data):
+    fields = ('items', 'ticketCount', 'seats', 'subtotal', 'feePerTicket', 'fee', 'amount')
+    return {field: data[field] for field in fields}
+
+
 def build_order_fields(user, body, data):
     """The EventOrder.objects.create kwargs — all prices server-computed."""
     event = data['event']
@@ -152,7 +160,7 @@ def build_order_fields(user, body, data):
         event_date=data['event_date'],
         user=user,
         event_name=event.name,
-        event_category=event.category,
+        event_category=visible_category(event),
         # The FULL place, so the ticket still says where to go if the event is
         # later edited or removed. Capped at the column width.
         location=event.full_address[:250],
@@ -186,19 +194,15 @@ class EventQuoteView(APIView):
     def post(self, request):
         body = request.data if isinstance(request.data, dict) else {}
         # The quote must not reject on amount: nothing has been priced yet.
-        body = {k: v for k, v in body.items() if k != 'amount'}
+        body = {k: v for k, v in body.items() if k not in ('amount', 'fee')}
         data, error = price_order_request(body)
         if error is not None:
             return error
-        return Response({
-            'items': data['items'],
-            'ticketCount': data['ticketCount'],
-            'seats': data['seats'],
-            'subtotal': data['subtotal'],
-            'fee': data['fee'],
-            'amount': data['amount'],
-            'remaining': seats_remaining(data['event_date']),
-        })
+        try:
+            remaining = check_seats(data['event'], data['event_date'], data['seats'])
+        except InventoryError as inventory_error:
+            return _inventory_response(inventory_error)
+        return Response({**order_breakdown(data), 'remaining': remaining})
 
 
 class EventPaymentOrderView(APIView):
@@ -250,12 +254,7 @@ class EventPaymentOrderView(APIView):
             'keyId': django_settings.RAZORPAY_KEY_ID,
             'amount': data['amount'] * 100,   # paise, as the widget expects
             'eventOrderId': order.id,
-            'breakdown': {
-                'items': data['items'],
-                'subtotal': data['subtotal'],
-                'fee': data['fee'],
-                'amount': data['amount'],
-            },
+            'breakdown': order_breakdown(data),
         }, status=status.HTTP_201_CREATED)
 
 
@@ -401,7 +400,7 @@ def _auto_refund(order, payment_id, *, paid_at=None, source=payment_record.WEBHO
         order, order.razorpay_payment_id, when=paid_at, source=source,
     )
     try:
-        order.refund_id = refund_payment(order.razorpay_payment_id)
+        order.refund_id = refund_payment(order.razorpay_payment_id, order.amount)
         order.status = 'refunded'
         order.refund_reason = order.refund_reason or 'Checkout abandoned — auto-refunded'
         order.refund_amount = order.amount

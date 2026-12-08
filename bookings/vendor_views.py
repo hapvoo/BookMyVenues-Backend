@@ -38,9 +38,6 @@ from .views import (
 TODAY_BOOKINGS_LIMIT = 8
 
 
-CLOSED_BOOKINGS_LIMIT = 200
-
-
 def closed_bookings(user):
     """Bookings that were PAID and then did not go ahead: refunded, or
     cancelled with a captured payment (e.g. a late payment on an abandoned
@@ -51,6 +48,14 @@ def closed_bookings(user):
 
     return Booking.objects.filter(listing__vendor=user).filter(
         Q(status='refunded') | (Q(status='cancelled') & ~Q(razorpay_payment_id=''))
+    )
+
+
+def booking_attempts(user):
+    from django.db.models import Q
+
+    return Booking.objects.filter(listing__vendor=user).filter(
+        Q(status__in=('payment_pending', 'failed')) | Q(status='cancelled', razorpay_payment_id='')
     )
 
 
@@ -139,6 +144,8 @@ class VendorDashboardView(APIView):
     permission_classes = [IsVendor]
 
     def get(self, request):
+        from events.vendor_views import earns_ticket_revenue, owned_event_orders, vendor_order_record
+
         today = today_ist()
         week_start = today - datetime.timedelta(days=6)     # rolling 7 days
         month_start = today - datetime.timedelta(days=29)   # rolling 30 days
@@ -155,10 +162,12 @@ class VendorDashboardView(APIView):
         # ONE query for the vendor's bookings — the period sums, today's
         # list, allBookings and the all-time total are all derived from it
         # in Python. (It used to hit this table three separate times.)
-        bookings = list(base.select_related('rating').order_by('-created_at'))
+        bookings = list(base.select_related('rating').order_by('-created_at', '-pk'))
+        event_orders = list(owned_event_orders(request.user))
+        paid_orders = [order for order in event_orders if earns_ticket_revenue(order)]
         rows = []
         for booking in bookings:
-            if booking.date < history_start:
+            if booking.date < history_start or booking.status == 'refund_pending':
                 continue
             row = {
                 'date': booking.date, 'amount': booking.amount,
@@ -168,6 +177,15 @@ class VendorDashboardView(APIView):
             }
             row['net'] = booking_net(row)
             rows.append(row)
+        rows.extend(
+            {'date': order.date, 'net': order.subtotal, 'walk_in': False, 'method': Booking.Method.ONLINE, 'slots': []}
+            for order in paid_orders if order.date >= history_start
+        )
+        total = _all_time_earnings(bookings)
+        ticket_revenue = sum(order.subtotal for order in paid_orders)
+        total['value'] += ticket_revenue
+        total['online'] += ticket_revenue
+        total['count'] += len(paid_orders)
 
         yesterday = today - datetime.timedelta(days=1)
         prev_week_start = week_start - datetime.timedelta(days=7)
@@ -187,6 +205,7 @@ class VendorDashboardView(APIView):
                 'trend': _trend(today_total, _sum_range(rows, yesterday, yesterday)),
             },
             'slotsToday': {'value': slots_today},
+            'ticketsToday': {'value': sum(order.ticket_count for order in paid_orders if order.date == today)},
             'week': {
                 'value': week_total,
                 'trend': _trend(
@@ -204,7 +223,7 @@ class VendorDashboardView(APIView):
             # All-time net earnings. today/week/month above use the SAME
             # net-per-booking rule, just windowed — every figure on this
             # dashboard answers the same question.
-            'total': _all_time_earnings(bookings),
+            'total': total,
         }
 
         earnings = {}
@@ -261,7 +280,7 @@ class VendorDashboardView(APIView):
         # Business insights (bookings/analytics.py) — additive; an older
         # portal simply ignores the key.
         from .analytics import vendor_analytics
-        analytics = vendor_analytics(request.user, own_listings)
+        analytics = vendor_analytics(request.user, own_listings, paid_orders=paid_orders)
 
         return Response({
             'stats': stats,
@@ -269,13 +288,19 @@ class VendorDashboardView(APIView):
             'week': week,
             'bookings': today_bookings,
             'allBookings': all_bookings,
+            'eventOrders': [vendor_order_record(order) for order in event_orders],
+            'bookingCount': (
+                sum(booking.status == 'confirmed' for booking in bookings)
+                + sum(order.status == 'confirmed' for order in event_orders)
+            ),
+            'bookingAttempts': [booking.as_record() for booking in booking_attempts(request.user).select_related('rating')],
             'venues': venues,
             'analytics': analytics,
             # Additive: paid bookings that were cancelled or refunded, newest
             # first (they are not in allBookings, which holds standing ones).
             'closedBookings': [
                 booking.as_record()
-                for booking in closed_bookings(request.user).order_by('-created_at')[:CLOSED_BOOKINGS_LIMIT]
+                for booking in closed_bookings(request.user).select_related('rating').order_by('-created_at')
             ],
         })
 

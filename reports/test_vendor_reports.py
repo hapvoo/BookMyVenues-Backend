@@ -110,7 +110,7 @@ class IsolationTests(VendorExportTestCase):
         self.assertNotIn(self.w.b_other.id, {r['Booking ID'] for r in rows})
         theirs = {r['Metric']: r['Value'] for r in
                   self.sheets('earnings', client=auth(self.w.other_vendor))['Summary']}
-        self.assertEqual(theirs['Gross booking value'], 5000)
+        self.assertEqual(theirs['Gross booking value'], 5000 + self.w.o_rival.amount)
 
     def test_events_hold_only_visible_events_and_their_buyers(self):
         sheets = self.sheets('events')
@@ -142,6 +142,40 @@ class BookingsExportTests(VendorExportTestCase):
     def test_matches_the_bookings_tab_exactly(self):
         tab = [b['id'] for b in self.dashboard()['allBookings']]
         self.assertEqual(self.ids(), tab)   # same rows, same order (newest first)
+
+    def test_unified_bookings_are_scoped_to_the_organiser_and_match_the_export(self):
+        from django.utils import timezone
+
+        order = self.w.o_own
+        order.checked_in_at = timezone.now()
+        order.save(update_fields=['checked_in_at'])
+        self.w.order(order.event, 'failed')
+        self.w.order(order.event, 'payment_pending')
+        self.w.order(order.event, 'cancelled')
+        refunded = self.w.order(order.event, 'refunded', pay='pay_own_refund')
+        dashboard = self.dashboard()
+        event_orders = {row['id']: row for row in dashboard['eventOrders']}
+        self.assertEqual(len(event_orders), 5)
+        self.assertNotIn(self.w.o_hall.id, event_orders)
+        self.assertNotIn(self.w.o_rival.id, event_orders)
+        self.assertEqual(event_orders[order.id]['tickets'], 3)
+        self.assertTrue(event_orders[order.id]['checkedInAt'])
+        self.assertEqual(event_orders[refunded.id]['paymentState'], 'refunded')
+        self.assertEqual(dashboard['bookingCount'], 6)
+        self.assertEqual(dashboard['analytics']['events']['ticketRevenue'], order.subtotal)
+        self.assertEqual(dashboard['stats']['total']['value'], 5680 + order.subtotal)
+
+        sheets = self.sheets('bookings', type='all')
+        venue_ids = set()
+        for key in ('allBookings', 'closedBookings', 'bookingAttempts'):
+            venue_ids.update(row['id'] for row in dashboard[key])
+        self.assertEqual({row['Booking ID'] for row in sheets['Bookings']}, venue_ids)
+        self.assertEqual({row['Booking ID'] for row in sheets['Event Bookings']}, set(event_orders))
+        event = self.sheets('bookings', type='event', status='upcoming', q='adult')['Event Bookings'][0]
+        self.assertEqual(event['Booking ID'], order.id)
+        self.assertEqual(event['Convenience Fee'], order.fee)
+        self.assertIsNotNone(event['Checked In At'])
+        self.assertNotIn('Event Bookings', self.sheets('bookings', type='venue'))
 
     def test_status_filters_match_the_tab(self):
         by_status = {}
@@ -216,14 +250,15 @@ class EarningsReportTests(VendorExportTestCase):
 
     def test_gross_captured_refunds_and_net_are_kept_apart(self):
         s = self.summary()
-        self.assertEqual(s['Kept bookings'], 5)
-        self.assertEqual(s['Gross booking value'], 1220 + 1020 + 500 + 2020 + 900)
-        self.assertEqual(s['Less: platform fees'], 80)
+        order = self.w.o_own
+        self.assertEqual(s['Kept bookings'], 6)
+        self.assertEqual(s['Gross booking value'], 5660 + order.amount)
+        self.assertEqual(s['Less: platform fees'], 80 + order.fee)
         self.assertEqual(s['Plus: platform promo top-ups'], 100)
-        self.assertEqual(s['Net earnings'], 5660 - 80 + 100)
+        self.assertEqual(s['Net earnings'], 5680 + order.subtotal)
         self.assertEqual(s['   from walk-ins'], 500)
-        self.assertEqual(s['   from platform bookings'], 5680 - 500)
-        self.assertEqual(s['Paid online'], 1220 + 1020 + 520 + 900)
+        self.assertEqual(s['   from platform bookings'], 5680 - 500 + order.subtotal)
+        self.assertEqual(s['Paid online'], 1220 + 1020 + 520 + 900 + order.amount)
         self.assertEqual(s['Collected at venue'], 500 + 1500)
         self.assertEqual(s['Refund pending — bookings'], 1)
         self.assertEqual(s['Refund pending — amount'], 820)
@@ -237,7 +272,8 @@ class EarningsReportTests(VendorExportTestCase):
         self.assertEqual(set(venues), {'Grand Hall', 'City Turf'})
         self.assertEqual(venues['Grand Hall']['Net Earnings'], 5680)   # unit folded in
         self.assertEqual(venues['City Turf']['Refunded Amount'], 300)
-        self.assertEqual(sum(r['Gross Booking Value'] for r in sheets['By Month']), 5660)
+        self.assertEqual(sum(r['Gross Booking Value'] for r in sheets['By Month']), 5660 + self.w.o_own.amount)
+        self.assertEqual(sheets['By Event'][0]['Net Earnings'], self.w.o_own.subtotal)
 
     def test_refunded_rows_carry_no_customer_phone(self):
         rows = {r['Booking ID']: r for r in self.sheets('earnings')['Bookings']}
@@ -255,7 +291,7 @@ class EarningsReportTests(VendorExportTestCase):
         self.assertEqual(turf['Venues'], 'City Turf')
         future = (self.w.today + datetime.timedelta(days=1)).isoformat()
         s = self.summary(**{'from': future})
-        self.assertEqual(s['Gross booking value'], 1220 + 500 + 2020 + 900)
+        self.assertEqual(s['Gross booking value'], 1220 + 500 + 2020 + 900 + self.w.o_own.amount)
 
 
 class EventsExportTests(VendorExportTestCase):

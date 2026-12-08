@@ -33,6 +33,9 @@ from rest_framework.views import APIView
 from adminpanel.auth import CsrfExemptSessionAuthentication, IsAdmin, detail
 from bookings.slots import SlotError, parse_date
 
+from venues.subcategories import SubCategoryError
+
+from .catalog import save_category_selection
 from .models import Event, EventOrder
 from .writes import (
     apply_core_fields,
@@ -168,7 +171,7 @@ class _AdminEventView(APIView):
         return request.data if isinstance(request.data, dict) else {}
 
     def _event(self, event_id, *, include_deleted=False):
-        queryset = Event.objects.prefetch_related('dates', 'ticket_types')
+        queryset = Event.objects.select_related('custom_category').prefetch_related('dates', 'ticket_types')
         if not include_deleted:
             queryset = queryset.exclude(status=Event.Status.DELETED)
         return queryset.filter(pk=event_id).first()
@@ -206,6 +209,10 @@ class AdminEventsView(_AdminEventView):
         event.status = Event.Status.DRAFT
 
         with transaction.atomic():
+            try:
+                save_category_selection(event, body, user=request.user, by_admin=True)
+            except SubCategoryError as error:
+                return Response({'detail': str(error), 'code': 'EVENT_CATEGORY_INVALID'}, status=status.HTTP_400_BAD_REQUEST)
             event.slug = unique_slug(event.name, event.pk)
             event.save()
             sync_dates(event, dates)            # no existing rows to protect
@@ -307,6 +314,10 @@ class AdminEventDetailView(_AdminEventView):
             event.review_notes = reason[:2000]
 
         with transaction.atomic():
+            try:
+                save_category_selection(event, body, user=request.user, by_admin=True)
+            except SubCategoryError as error:
+                return Response({'detail': str(error), 'code': 'EVENT_CATEGORY_INVALID'}, status=status.HTTP_400_BAD_REQUEST)
             if 'name' in body:
                 event.slug = unique_slug(event.name, event.pk)
             event.save()

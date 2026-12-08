@@ -54,7 +54,8 @@ class AdminResendTicketsView(APIView):
         if body.get('confirm') is not True:
             return detail('Confirm the resend first.', status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
-            order = EventOrder.objects.select_for_update().select_related('user', 'event').filter(
+            # The customer FK is nullable. Only the order needs a lock for the resend cooldown.
+            order = EventOrder.objects.select_for_update(of=('self',)).select_related('user', 'event').filter(
                 pk=order_id,
             ).first()
             if order is None:

@@ -52,6 +52,9 @@ from venues.storage import ALLOWED_TYPES, MAX_FILE_SIZE, StorageError, upload_ph
 from venues.views import IsVendor, _looks_like_image
 
 from .inventory import seats_sold
+from venues.subcategories import SubCategoryError
+
+from .catalog import category_for_editor, save_category_selection
 from .models import Event, EventOrder
 from .public_views import _hhmm, date_rows
 from .writes import (
@@ -121,13 +124,30 @@ def visible_events(user):
         )
         .exclude(status=Event.Status.DELETED)
         .distinct()
-        .prefetch_related('dates', 'ticket_types')
+        .select_related('custom_category').prefetch_related('dates', 'ticket_types')
     )
 
 
 def get_vendor_event(request, event_id):
     """SECURITY: scoping the lookup makes a foreign event id a 404."""
     return visible_events(request.user).filter(pk=event_id).first()
+
+
+def owned_event_orders(user):
+    """Orders for the organiser's dashboard and reports, including past events."""
+    return EventOrder.objects.filter(event__vendor=user).exclude(status='removed').select_related('event')
+
+
+def vendor_order_record(order):
+    return {
+        **order.as_record(),
+        'listingId': str(order.event.listing_id) if order.event.listing_id else None,
+        'refundAmount': order.refund_amount,
+    }
+
+
+def earns_ticket_revenue(order):
+    return order.status == 'confirmed' and bool(order.razorpay_payment_id)
 
 
 def _owned(request, event_id):
@@ -205,7 +225,7 @@ def vendor_event_record(event, user=None):
         'slug': event.slug,
         'name': event.name,
         'description': event.description,
-        'category': event.category,
+        **category_for_editor(event),
         'posterUrl': event.poster_url,
         'gallery': list(event.gallery or []),
         'venueId': str(event.listing_id) if event.listing_id else None,
@@ -270,6 +290,10 @@ class VendorEventsView(APIView):
 
         event.status = Event.Status.PENDING      # server-owned: awaits approval
         with transaction.atomic():
+            try:
+                save_category_selection(event, body, user=request.user)
+            except SubCategoryError as error:
+                return _message(str(error), status.HTTP_400_BAD_REQUEST, code='EVENT_CATEGORY_INVALID')
             event.slug = unique_slug(event.name, event.pk)
             event.save()
             sync_dates(event, dates)
@@ -319,6 +343,10 @@ class VendorEventDetailView(APIView):
 
         previous = event.status
         with transaction.atomic():
+            try:
+                save_category_selection(event, body, user=request.user)
+            except SubCategoryError as error:
+                return _message(str(error), status.HTTP_400_BAD_REQUEST, code='EVENT_CATEGORY_INVALID')
             if 'name' in body:
                 event.slug = unique_slug(event.name, event.pk)
             # Any change goes back through review — an approved event can never

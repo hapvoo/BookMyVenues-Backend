@@ -29,8 +29,8 @@ from venues.geo import (
     rank_by_distance,
 )
 
-from .catalog import canonical_event_category, event_categories_payload
-from .inventory import availability, date_is_sellable, seats_remaining, seats_sold
+from .catalog import canonical_event_category, event_categories_payload, visible_category, visible_category_expression
+from .inventory import MAX_TICKETS_PER_ORDER, availability, date_is_sellable, seats_remaining, seats_sold
 from .location import place_q, search_q
 from .models import Event, EventDate
 
@@ -114,7 +114,7 @@ def event_summary(event, ratings=None):
         'id': str(event.id),
         'slug': event.slug,
         'name': event.name,
-        'category': event.category,
+        'category': visible_category(event),
         'description': event.description[:200],
         'image': event.poster_url,
         'poster': event.poster_url,
@@ -162,6 +162,7 @@ def event_record(event):
     record = event_summary(event)
     record.update({
         'description': event.description,
+        'maxTicketsPerOrder': MAX_TICKETS_PER_ORDER,
         'mapsLink': event.maps_link,
         # No phone numbers on this public page: the organiser's contact is
         # released only to ticket holders whose payment is verified
@@ -210,6 +211,7 @@ def live_events():
     return (
         Event.objects.filter(status=Event.Status.LIVE)
         .exclude(slug__in=settings.SEO_EXCLUDED_EVENT_SLUGS)
+        .select_related('custom_category')
         .prefetch_related('dates', 'ticket_types')
     )
 
@@ -276,11 +278,13 @@ class PublicEventListView(APIView):
         queryset = live_events()
 
         q = params.get('q', '').strip()
+        if q or params.get('category'):
+            queryset = queryset.alias(public_category=visible_category_expression())
         if q:
             queryset = queryset.filter(search_q(q))
         if params.get('category'):
             queryset = queryset.filter(
-                category__iexact=canonical_event_category(params['category'])
+                public_category__iexact=canonical_event_category(params['category'])
             )
         if params.get('city', '').strip():
             queryset = queryset.filter(place_q(params['city']))
@@ -377,6 +381,7 @@ class PublicEventDetailView(APIView):
         # An ENDED event still opens from a shared link or a ticket — marked
         # `ended`, with nothing on sale (only LIVE events are bookable).
         queryset = (Event.objects.filter(status__in=(Event.Status.LIVE, Event.Status.ENDED))
+                    .select_related('custom_category')
                     .prefetch_related('dates', 'ticket_types'))
         try:
             event = queryset.filter(pk=uuid.UUID(str(id_or_slug))).first()

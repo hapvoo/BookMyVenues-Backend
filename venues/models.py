@@ -566,8 +566,8 @@ class CustomSubCategory(models.Model):
     waits for the super admin (PENDING); an admin's is APPROVED at once. Only
     approved names are offered to other vendors and shown to customers.
 
-    `category` is the canonical stored venue type the name belongs to
-    ('Play zone', 'Party hall'…), never the vendor's "Others" category.
+    `category` is a canonical venue type ('Play zone', 'Party hall'…) or
+    the separate Events approval group.
     `name_key` is the duplicate guard: "  cricket   NETS" and "Cricket-Nets"
     are the same sub-category.
     """

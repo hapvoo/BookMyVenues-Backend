@@ -15,17 +15,15 @@ events.vendor_views.visible_events). A `venue` filter is honoured only when
 that listing belongs to the caller; anyone else's id is refused with the same
 message as an id that does not exist, so it cannot be used to probe.
 
-The Bookings export lists exactly the rows the Bookings tab lists (the
-dashboard's set: no unpaid holds, failed attempts, cancellations or refunded
-bookings). Refunds are the Earnings report's business — it shows refunded
-bookings too, with the customer's number left out, as the dashboard never
-showed it.
+The Bookings export accepts a booking type and the same filters as the portal.
+Requests without a booking type keep the original venue-only export.
 """
 import datetime
 import uuid
 from collections import defaultdict
 
 from bookings.models import Booking
+from events.vendor_views import earns_ticket_revenue, owned_event_orders
 from venues.models import Listing
 
 from . import common as c
@@ -117,13 +115,15 @@ def _by_date(queryset, start, end):
 # Bookings
 # =====================================================================
 
-BOOKING_STATUSES = ('all', 'upcoming', 'completed', 'refund_pending', 'cancelled')
+BOOKING_STATUSES = ('all', 'upcoming', 'completed', 'payment_pending', 'expired', 'failed', 'refund_pending', 'cancelled')
+BOOKING_TYPES = ('all', 'venue', 'event')
 
 
 def bookings_filters(params, user):
     start, end = c.date_range(params)
     return {
         'venue': _venue_param(params, user),
+        'type': c.choice(params, 'type', (*BOOKING_TYPES, ''), ''),
         'status': c.choice(params, 'status', BOOKING_STATUSES, 'all'),
         'from': start,
         'to': end,
@@ -133,19 +133,47 @@ def bookings_filters(params, user):
 
 def _status_matches(booking, status):
     # The tab's filter reads each row's display status (as_record 'status').
-    shown = booking.display_status
+    shown = 'expired' if booking.hold_expired else booking.display_status
     return (
         status == 'all'
         or (status == 'upcoming' and shown == 'confirmed')
         or (status == 'completed' and shown == 'completed')
-        or (status == 'refund_pending' and shown == 'refund_pending')
+        or shown == status
         or (status == 'cancelled' and shown in ('cancelled', 'refunded'))
     )
 
 
+EVENT_BOOKING_COLUMNS = [
+    col('Booking ID', 16), col('Customer', 24), col('Phone', 14), col('Event', 30),
+    col('Event Date', 14), col('Tickets', 10, INT), col('Ticket Types', 30),
+    col('Subtotal', 14, MONEY), col('Convenience Fee', 16, MONEY), col('Amount', 14, MONEY),
+    col('Booking Status', 20), col('Payment Status', 20), col('Checked In At', 20, DATETIME),
+    col('Refund Amount', 15, MONEY),
+]
+
+
+def _event_booking_row(order, *, show_phone=True):
+    states = order.state_fields()
+    return [
+        order.pk, order.customer_name, order.phone if show_phone else '', order.event_name, order.date,
+        order.ticket_count, c.tickets_text(order.items), order.subtotal, order.fee, order.amount,
+        states['bookingStateLabel'], states['paymentStateLabel'], order.checked_in_at, order.refund_amount,
+    ]
+
+
+def _filtered_event_orders(f, user):
+    queryset = _by_date(owned_event_orders(user), f['from'], f['to'])
+    if f['venue'] is not None:
+        queryset = queryset.filter(event__listing_id__in=f['venue'])
+    return queryset
+
+
 @report('bookings', 'vendor_bookings', 'bookings', bookings_filters)
 def bookings_report(f, user):
-    if f['status'] == 'cancelled':
+    booking_type = f['type']
+    if booking_type:
+        base = Booking.objects.filter(listing__vendor=user).exclude(status='removed')
+    elif f['status'] == 'cancelled':
         # Paid, then cancelled or refunded — the tab's "Cancelled & refunded"
         # filter (bookings.vendor_views.closed_bookings).
         from bookings.vendor_views import closed_bookings
@@ -155,15 +183,25 @@ def bookings_report(f, user):
     queryset = _by_date(base, f['from'], f['to'])
     if f['venue'] is not None:
         queryset = queryset.filter(listing_id__in=f['venue'])
-    rows = [
-        b for b in queryset.order_by('-created_at')
+    rows = [] if booking_type == 'event' else [
+        b for b in queryset.order_by('-created_at', '-pk')
         if _status_matches(b, f['status'])
         # The tab's search box: booking ID, customer, phone, venue, pitch.
         and c.matches(f['q'], [b.id, b.customer_name, b.phone, b.venue_name, b.unit_label])
     ]
-    c.check_size(len(rows))
-    return [Sheet('Bookings', VENDOR_BOOKING_COLUMNS,
-                  (vendor_booking_row(b) for b in rows))], len(rows)
+    events = [] if booking_type not in ('all', 'event') else [
+        order for order in _filtered_event_orders(f, user).order_by('-created_at', '-pk')
+        if _status_matches(order, f['status'])
+        and c.matches(f['q'], [order.pk, order.customer_name, order.phone, order.event_name, c.tickets_text(order.items)])
+    ]
+    count = len(rows) + len(events)
+    c.check_size(count)
+    sheets = []
+    if booking_type != 'event':
+        sheets.append(Sheet('Bookings', VENDOR_BOOKING_COLUMNS, (vendor_booking_row(b) for b in rows)))
+    if events or booking_type == 'event':
+        sheets.append(Sheet('Event Bookings', EVENT_BOOKING_COLUMNS, (_event_booking_row(o) for o in events)))
+    return sheets, count
 
 
 # =====================================================================
@@ -203,6 +241,24 @@ def _add(totals, b):
         totals['refunded_amount'] += amount or 0
 
 
+def _add_event(totals, order):
+    if earns_ticket_revenue(order):
+        totals['kept'] += 1
+        totals['gross'] += order.amount
+        totals['fees'] += order.fee
+        totals['net'] += order.subtotal
+        totals['net_platform'] += order.subtotal
+        totals['online'] += order.amount
+    elif order.status == 'refund_pending':
+        totals['refund_pending'] += 1
+        totals['refund_pending_amount'] += order.amount if order.razorpay_payment_id else 0
+    elif order.status == 'refunded':
+        captured = order.amount if order.razorpay_payment_id else 0
+        amount, _ = c.refund_figures(order.status, order.refund_amount, captured)
+        totals['refunded'] += 1
+        totals['refunded_amount'] += amount or 0
+
+
 BREAKDOWN_COLUMNS = [
     col('Kept Bookings', 10, INT),
     col('Gross Booking Value', 15, MONEY),
@@ -236,16 +292,24 @@ def earnings_report(f, user):
     if f['venue'] is not None:
         queryset = queryset.filter(listing_id__in=f['venue'])
     bookings = list(queryset.order_by('-date', '-created_at'))
-    c.check_size(len(bookings))
+    orders = list(_filtered_event_orders(f, user).filter(
+        status__in=('confirmed', 'refund_pending', 'refunded'),
+    ).order_by('-date', '-created_at'))
+    c.check_size(len(bookings) + len(orders))
 
     names = _base_names(user)
     total = _blank_totals()
     per_venue = defaultdict(_blank_totals)
+    per_event = defaultdict(_blank_totals)
     per_month = defaultdict(_blank_totals)
     for b in bookings:
         _add(total, b)
         _add(per_venue[names.get(str(b.listing_id), b.venue_name.split(SEP)[0])], b)
         _add(per_month[b.date.replace(day=1)], b)
+    for order in orders:
+        _add_event(total, order)
+        _add_event(per_event[(order.event.name, str(order.event_id))], order)
+        _add_event(per_month[order.date.replace(day=1)], order)
 
     if f['from'] or f['to']:
         period = (
@@ -282,7 +346,7 @@ def earnings_report(f, user):
         money('   from platform bookings', total['net_platform'], ''),
         money('   from walk-ins', total['net_walk_in'], ''),
         money('Paid online', total['online'],
-              'The part of kept bookings paid through the platform (settled to you in weekly payouts, less fees).'),
+              'The part of kept bookings paid through the platform.'),
         money('Collected at venue', total['cash'],
               'Paid to you in person: walk-ins, pay-at-venue, and the venue share of part payments.'),
         count('Refund pending — bookings', total['refund_pending'],
@@ -309,7 +373,14 @@ def earnings_report(f, user):
               [[month, *_breakdown(t)] for month, t in sorted(per_month.items(), reverse=True)]),
         Sheet('Bookings', VENDOR_BOOKING_COLUMNS, detail_rows()),
     ]
-    return sheets, len(bookings)
+    if orders:
+        sheets.extend([
+            Sheet('By Event', [col('Event', 30), col('Event ID', 37), *BREAKDOWN_COLUMNS],
+                  [[name, event_id, *_breakdown(t)] for (name, event_id), t in sorted(per_event.items())]),
+            Sheet('Event Bookings', EVENT_BOOKING_COLUMNS,
+                  (_event_booking_row(order, show_phone=order.status != 'refunded') for order in orders)),
+        ])
+    return sheets, len(bookings) + len(orders)
 
 
 # =====================================================================
