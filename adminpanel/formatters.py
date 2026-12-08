@@ -20,6 +20,7 @@ from bookings.part_payment import read_config as read_part_payment
 from bookings.payment_record import payment_time_fields
 from bookings.slots import now_minutes_ist, slots_end_minute, today_ist
 from venues.completion import compute_completion
+from venues.geo import coordinates_payload
 from venues.models import Listing, VenueDraft
 
 from .models import AuditEntry, Payout, Review, Settings
@@ -684,6 +685,7 @@ def event_row(event, sold_by_date=None, order_stats=None):
         'address': event.address,
         'locality': event.locality,
         'mapsLink': event.maps_link,
+        'coordinates': coordinates_payload(event.latitude, event.longitude),
         'contactPhone': event.contact_phone,
         'terms': event.terms,
         'gallery': list(event.gallery or []),

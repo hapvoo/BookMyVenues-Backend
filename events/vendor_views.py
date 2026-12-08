@@ -47,6 +47,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from bookings.slots import SlotError, parse_date
+from venues.geo import coordinates_payload
 from venues.storage import ALLOWED_TYPES, MAX_FILE_SIZE, StorageError, upload_photo
 from venues.views import IsVendor, _looks_like_image
 
@@ -213,6 +214,7 @@ def vendor_event_record(event, user=None):
         'locality': event.locality,
         'city': event.city,
         'mapsLink': event.maps_link,
+        'coordinates': coordinates_payload(event.latitude, event.longitude),
         'contactPhone': event.contact_phone,
         'organizer': event.organizer,
         'terms': event.terms,

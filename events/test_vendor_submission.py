@@ -194,6 +194,30 @@ class ApprovalTests(EventTestCase):
         self.assertEqual(orders.status_code, 200, orders.data)
         self.assertEqual(orders.data['total'], 1)
 
+    def test_confirmed_vendor_location_survives_review_and_admin_edits(self):
+        first = 'https://www.google.com/maps/search/?api=1&query=17.975,79.545'
+        update = auth(self.vendor).patch(reverse('vendor-event-detail', args=[self.event_id]), {
+            'mapsLink': first, 'address': 'Station Road, Kazipet', 'city': 'Warangal',
+        }, format='json')
+        self.assertEqual(update.status_code, 200, update.data)
+        self.assertEqual(update.data['event']['coordinates'], {'lat': 17.975, 'lng': 79.545})
+
+        review = self.admin_c.get(reverse('admin-event', args=[self.event_id]))
+        self.assertEqual(review.data['event']['coordinates'], {'lat': 17.975, 'lng': 79.545})
+        self.assertEqual(review.data['event']['address'], 'Station Road, Kazipet')
+        second = 'https://www.google.com/maps/search/?api=1&query=17.966,79.599'
+        publish = self.patch_admin({'mapsLink': second, 'address': 'Fort Road, Warangal', 'status': 'publish'})
+        self.assertEqual(publish.status_code, 200, publish.data)
+
+        slug = publish.data['event']['slug']
+        response = APIClient().get(f'/api/events/{slug}')
+        self.assertEqual(response.status_code, 200, response.data)
+        public = response.data
+        self.assertEqual(public['mapsLink'], second)
+        self.assertEqual(public['coordinates'], {'lat': 17.966, 'lng': 79.599})
+        self.assertIn('Fort Road', public['address'])
+        self.assertTrue(APIClient().get(f'/api/seo/event/{slug}').json()['indexable'])
+
     def test_rejection_needs_a_reason_the_vendor_then_sees(self):
         self.assertEqual(self.patch_admin({'status': 'rejected'}).status_code, 400)
         r = self.patch_admin({'status': 'rejected', 'reviewNotes': 'Poster is blurry — please re-upload.'})

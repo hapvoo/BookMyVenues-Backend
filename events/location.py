@@ -190,6 +190,9 @@ def resolve_maps_link(event):
         return
     if str(resolved.get('source') or '').strip() == link and pin_from_maps_link(resolved.get('url')):
         return
+    event.maps_link_resolved = {}
+    if pin_from_maps_link(link):
+        return
     if not getattr(settings, 'EVENT_RESOLVE_MAPS_LINKS', True):
         return
     try:
