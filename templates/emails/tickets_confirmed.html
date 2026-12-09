@@ -4,13 +4,13 @@
   <table role="presentation" cellpadding="0" cellspacing="0" border="0">
     <tr>
       <td style="background-color:#EEF1F6;border-radius:20px;padding:7px 15px;
-                 font-size:11px;font-weight:800;letter-spacing:1px;color:#06152C;">
+                 font-size:11px;font-weight:800;letter-spacing:1px;color:#111111;">
         &#10003; TICKETS CONFIRMED
       </td>
     </tr>
   </table>
 
-  <div style="font-size:23px;font-weight:800;line-height:30px;color:#06152C;
+  <div style="font-size:23px;font-weight:800;line-height:30px;color:#111111;
               letter-spacing:-0.4px;padding-top:16px;">
     {{ event_name }}
   </div>
@@ -27,7 +27,7 @@
                  {% if not forloop.last %}border-bottom:1px solid #EEF1F6;{% endif %}">
         {{ label }}
       </td>
-      <td style="padding:13px 18px;font-size:14px;color:#06152C;font-weight:600;
+      <td style="padding:13px 18px;font-size:14px;color:#111111;font-weight:600;
                  {% if not forloop.last %}border-bottom:1px solid #EEF1F6;{% endif %}">
         {{ value|linebreaksbr }}
       </td>
@@ -35,25 +35,25 @@
     {% endfor %}
   </table>
 
-  <!-- Amount: brand red on navy -->
+  <!-- Amount: brand orange on charcoal -->
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
-         style="margin-top:14px;background-color:#06152C;border-radius:10px;">
+         style="margin-top:14px;background-color:#111111;border-radius:10px;">
     <tr>
       <td style="padding:17px 18px;font-size:13px;color:#7789A6;">Amount paid</td>
-      <td align="right" style="padding:17px 18px;font-size:23px;font-weight:800;color:#F1252E;">
+      <td align="right" style="padding:17px 18px;font-size:23px;font-weight:800;color:#FD5001;">
         &#8377;{{ amount }}
       </td>
     </tr>
   </table>
 
   {% if ticket_note %}
-  <div style="font-size:14px;line-height:22px;color:#06152C;font-weight:600;padding-top:20px;">
+  <div style="font-size:14px;line-height:22px;color:#111111;font-weight:600;padding-top:20px;">
     {{ ticket_note }}
   </div>
   {% endif %}
   <div style="font-size:14px;line-height:22px;color:#45577A;padding-top:20px;">
-    View your tickets any time under <a href="{{ bookings_url }}" style="color:#B30F18;font-weight:700;">My bookings</a>.
-    {% if maps_link %}<br><a href="{{ maps_link }}" style="color:#B30F18;font-weight:700;">Open the venue in Google Maps</a>{% endif %}
+    View your tickets any time under <a href="{{ bookings_url }}" style="color:#A53800;font-weight:700;">My bookings</a>.
+    {% if maps_link %}<br><a href="{{ maps_link }}" style="color:#A53800;font-weight:700;">Open the venue in Google Maps</a>{% endif %}
   </div>
 {% endblock %}
 {% block footer %}

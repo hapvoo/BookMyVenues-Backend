@@ -6,27 +6,26 @@
 <meta name="robots" content="noindex">
 <title>Email preferences · HAPVOO</title>
 <style>
-  :root { color-scheme: light; }
+  :root { color-scheme: light; --brand-accent: #FD5001; --brand-primary: #111111; }
   body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
          background: #EEF1F6; font-family: 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', Arial, sans-serif;
-         color: #06152C; padding: 16px; box-sizing: border-box; }
+         color: var(--brand-primary); padding: 16px; box-sizing: border-box; }
   .card { background: #fff; border-radius: 14px; max-width: 460px; width: 100%; overflow: hidden;
           box-shadow: 0 10px 30px rgba(6, 21, 44, .08); }
-  .top { background: #06152C; color: #fff; padding: 18px 24px; font-weight: 800; font-size: 17px; }
-  .top span { color: #F1252E; }
+  .top { background: var(--brand-primary); color: #fff; padding: 18px 24px; font-weight: 800; font-size: 17px; }
   .body { padding: 26px 24px 28px; }
   h1 { font-size: 21px; margin: 0 0 10px; letter-spacing: -.3px; }
   p { margin: 0 0 14px; line-height: 1.55; color: #45577A; font-size: 15px; }
-  button { font: inherit; font-weight: 800; font-size: 15px; color: #fff; background: #F1252E; border: 0;
+  button { font: inherit; font-weight: 800; font-size: 15px; color: var(--brand-primary); background: var(--brand-accent); border: 0;
            border-radius: 10px; padding: 13px 22px; cursor: pointer; width: 100%; }
-  button:focus-visible, a:focus-visible { outline: 3px solid #06152C; outline-offset: 2px; }
-  a { color: #06152C; font-weight: 700; }
+  button:focus-visible, a:focus-visible { outline: 2px solid var(--brand-accent); outline-offset: 2px; }
+  a { color: var(--brand-primary); font-weight: 700; }
   .note { font-size: 13px; color: #7789A6; margin-top: 16px; }
 </style>
 </head>
 <body>
   <main class="card">
-    <div class="top">The<span>Book</span>MyVenues</div>
+    <div class="top">HAPVOO</div>
     <div class="body">
       {% if state == 'confirm' %}
         <h1>Unsubscribe from offers?</h1>

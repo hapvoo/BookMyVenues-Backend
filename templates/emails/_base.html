@@ -2,10 +2,10 @@
 Shared shell for every transactional email.
 
 Brand: HAPVOO (formerly TheBookMyVenues). Colours are still the site's:
-  navy-800 #06152C   header
-  red-500  #F1252E   accent
+  charcoal #111111   header
+  orange   #FD5001   accent
   logo     plain "HAPVOO" text wordmark — the official logo is black artwork
-           that would vanish on the navy header; set BRAND_LOGO_URL to a
+           that would vanish on the charcoal header; set BRAND_LOGO_URL to a
            light-on-dark HAPVOO logo once one exists.
 
 Email HTML is not web HTML: Outlook renders via Word, Gmail strips <style>
@@ -23,7 +23,7 @@ no broken-icon placeholder. Set BRAND_LOGO_URL to use a hosted image instead.
 
         <!-- Header -->
         <tr>
-          <td style="background-color:#06152C;padding:26px 32px;border-radius:12px 12px 0 0;">
+          <td style="background-color:#111111;padding:26px 32px;border-radius:12px 12px 0 0;">
             <table role="presentation" cellpadding="0" cellspacing="0" border="0">
               <tr>
                 {% if logo_url %}
@@ -49,7 +49,7 @@ no broken-icon placeholder. Set BRAND_LOGO_URL to use a hosted image instead.
         <tr>
           <td style="background-color:#FFFFFF;padding:34px 32px 30px 32px;
                      font-family:'Plus Jakarta Sans',system-ui,-apple-system,'Segoe UI',Arial,sans-serif;
-                     color:#06152C;">
+                     color:#111111;">
             {% block content %}{% endblock %}
           </td>
         </tr>
