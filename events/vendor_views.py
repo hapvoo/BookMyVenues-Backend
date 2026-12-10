@@ -4,7 +4,7 @@ Vendor events — vendors SUBMIT events; a super admin approves them.
     GET    /api/vendors/me/events                 events this vendor may see
     POST   /api/vendors/me/events                 submit a new event → PENDING
     GET    /api/vendors/me/events/<id>
-    PATCH  /api/vendors/me/events/<id>            edit OWN event → back to PENDING
+    PATCH  /api/vendors/me/events/<id>            edit OWN event
     DELETE /api/vendors/me/events/<id>            withdraw OWN event (no sales only)
     POST   /api/vendors/me/event-images           upload a poster/gallery image → {url}
     POST   /api/vendors/me/events/<id>/poster     same upload, for an existing own event
@@ -15,9 +15,8 @@ The approval lifecycle reuses the statuses events already had:
     vendor submits ─► PENDING ──admin approves──► LIVE (public, bookable)
                          │                         │
                          └──admin rejects──► REJECTED (reason in review_notes)
-    any vendor edit of their event (pending / rejected / live / paused)
-                    ─► PENDING again — an approved event can never be changed
-                       into something the admin did not approve.
+    Edits keep the current status. A corrected rejection returns to PENDING
+    for admin review.
 
 STATUS IS SERVER-OWNED: a vendor can never set status, featured, organiser or
 review fields, and the owner is the token's account — any vendor / owner id in
@@ -76,8 +75,8 @@ ADMIN_ONLY_KEYS = (
     'vendor', 'vendorId', 'createdBy', 'created_by', 'id', 'slug',
 )
 SUBMITTED_NOTICE = (
-    'Events you submit are reviewed by the HAPVOO team before they go '
-    'live. Editing a live event sends it back for review.'
+    'The HAPVOO team reviews new events before they go live. Changes to a '
+    'live event appear on HAPVOO when you save.'
 )
 NOT_YOUR_EVENT = 'Only the vendor who submitted this event can change it.'
 
@@ -319,16 +318,27 @@ class VendorEventDetailView(APIView):
             return _message('Event not found.', status.HTTP_404_NOT_FOUND)
         return Response({'event': vendor_event_record(event, request.user)})
 
+    @transaction.atomic
     def patch(self, request, event_id):
         event, error = _owned(request, event_id)
         if error is not None:
             return error
+        # Re-read under the write lock so an admin unpublish cannot be undone
+        # by saving an older copy of the event.
+        event = Event.objects.select_for_update().filter(pk=event_id, vendor=request.user).exclude(
+            status=Event.Status.DELETED,
+        ).first()
+        if event is None:
+            return _message('Event not found.', status.HTTP_404_NOT_FOUND)
         body = _vendor_body(request)
         if not body:
             return Response({'event': vendor_event_record(event, request.user)})
+        previous_address = event.full_address
         try:
             _check_image_urls(body)
             apply_core_fields(event, body, creating=False, listing_owner=request.user)
+            if ('venueName' in body or 'venueId' in body) and not (event.venue_name or event.listing_id):
+                raise SlotError('A venue name or a linked venue is required.')
             existing_dates = [d.date for d in event.dates.all()]
             dates = (
                 parse_dates(body.get('dates'), require=False, existing=existing_dates)
@@ -341,35 +351,35 @@ class VendorEventDetailView(APIView):
         except SlotError as error:
             return _message(str(error), status.HTTP_400_BAD_REQUEST)
 
-        previous = event.status
-        with transaction.atomic():
-            try:
-                save_category_selection(event, body, user=request.user)
-            except SubCategoryError as error:
-                return _message(str(error), status.HTTP_400_BAD_REQUEST, code='EVENT_CATEGORY_INVALID')
-            if 'name' in body:
-                event.slug = unique_slug(event.name, event.pk)
-            # Any change goes back through review — an approved event can never
-            # be edited into something the admin did not approve. Tickets
-            # already sold stay valid (orders never depend on the event being
-            # LIVE); new sales pause until the admin approves again.
+        try:
+            save_category_selection(event, body, user=request.user)
+        except SubCategoryError as error:
+            return _message(str(error), status.HTTP_400_BAD_REQUEST, code='EVENT_CATEGORY_INVALID')
+        resubmitted = event.status == Event.Status.REJECTED
+        if resubmitted:
             event.status = Event.Status.PENDING
             event.review_notes = ''
-            event.save()                    # Event.save drops any promotion
-            if dates is not None:
-                date_error = sync_dates(event, dates)
-                if date_error:
-                    transaction.set_rollback(True)
-                    return _message(date_error, status.HTTP_409_CONFLICT)
-            if ticket_types is not None:
-                sync_ticket_types(event, ticket_types)
+        # Keep the public URL stable even when the display name changes.
+        event.save()
+        event.freeze_order_addresses(previous_address)
+        if dates is not None:
+            date_error = sync_dates(event, dates)
+            if date_error:
+                transaction.set_rollback(True)
+                return _message(date_error, status.HTTP_409_CONFLICT)
+        if ticket_types is not None:
+            sync_ticket_types(event, ticket_types)
 
-        event.refresh_from_db()
-        logger.info('Vendor %s edited event %s: %s → pending review',
-                    request.user.pk, event.pk, previous)
+        from adminpanel.models import Settings
+        from adminpanel.views import record_audit
+        record_audit(request, 'Vendor edited event', event.name,
+                     'Resubmitted for approval' if resubmitted else 'Event details updated',
+                     target_id=event.pk)
+        if event.status == Event.Status.LIVE:
+            Settings.bump_public_version()
         return Response({
             'event': vendor_event_record(event, request.user),
-            'resubmitted': previous != Event.Status.PENDING,
+            'resubmitted': resubmitted,
         })
 
     def put(self, request, event_id):
@@ -389,6 +399,8 @@ class VendorEventDetailView(APIView):
             )
         event.status = Event.Status.DELETED
         event.save(update_fields=['status', 'updated_at'])
+        from adminpanel.models import Settings
+        Settings.bump_public_version()
         logger.info('Vendor %s withdrew event %s', request.user.pk, event.pk)
         return Response({'deleted': True, 'id': str(event.pk)})
 
@@ -424,8 +436,7 @@ def _upload_event_image(request, folder):
 
 class VendorEventImageUploadView(APIView):
     """POST /api/vendors/me/event-images (multipart `file`) → {url}. The URL
-    is then sent as posterUrl / gallery on create or edit — so an image only
-    reaches customers after the admin approves the event carrying it."""
+    is then sent as posterUrl / gallery on create or edit."""
 
     permission_classes = [IsVendor]
     parser_classes = [MultiPartParser, FormParser]
@@ -437,7 +448,7 @@ class VendorEventImageUploadView(APIView):
 class VendorEventPosterView(APIView):
     """POST /api/vendors/me/events/<id>/poster — the same upload for one of
     the vendor's own events. Returns {url}; the event changes only when the
-    vendor saves it (which sends it for review)."""
+    vendor saves it."""
 
     permission_classes = [IsVendor]
     parser_classes = [MultiPartParser, FormParser]

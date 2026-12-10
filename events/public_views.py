@@ -11,7 +11,7 @@ import uuid
 from django.conf import settings
 from django.db.models import F, Q
 from django.utils.decorators import method_decorator
-from django.views.decorators.cache import cache_page
+from BookMyVenue.public_cache import cache_public_catalogue
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -216,7 +216,7 @@ def live_events():
     )
 
 
-@method_decorator(cache_page(CACHE_SECONDS), name='get')
+@method_decorator(cache_public_catalogue(CACHE_SECONDS), name='get')
 class PublicEventListView(APIView):
     """GET /api/events?q=&category=&city=&locality=&featured=&page=&limit=
 

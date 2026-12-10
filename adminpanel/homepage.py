@@ -13,11 +13,12 @@ admin panel) and served to customers in ONE cached read.
     PATCH/DELETE /api/admin/homepage/featured-events/<id> schedule / stop featuring
     POST /api/admin/homepage/featured-events/reorder
     POST /api/admin/homepage/featured-venues/reorder
+    GET  /api/admin/homepage/sponsored-listings            select eligible listings
+    PUT  /api/admin/homepage/sponsored                     schedule sponsored placements
 
-NO SECOND PROMOTION SYSTEM. Hero banners and platform promotions are the SAME
-records the platform already had — Settings.banners, whose codes checkout
-validates (bookings.views._apply_platform_offer, unchanged). This module only
-adds optional keys to each record:
+Sponsored placements reference venue and event ids from Settings.homepage.
+Hero banners and platform promotions use Settings.banners, whose codes
+checkout validates. Banner fields include:
 
     published          homepage switch (default True — every existing banner
                        was live). Hides the record from the homepage; its code
@@ -77,6 +78,10 @@ from bookings.slots import today_ist
 from .auth import CsrfExemptSessionAuthentication, IsAdmin, detail
 from .image_info import image_size
 from .models import Settings
+from .sponsored import (
+    KINDS, MAX_PLACEMENTS, admin_placements, clean_placements, eligible, listing_lookup,
+    picker_listings, placement_key, public_placements, stored_placements,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,9 +134,9 @@ SECTION_DEFAULTS = {
         'title': '', 'subtitle': '',
     },
     'topPromotions': {
-        'label': 'Top promotions (venue offers)',
-        'help': "Vendors' own offers, one per venue.",
-        'title': 'Top promotions', 'subtitle': 'Offers from venues in {area}',
+        'label': 'Top promotions (sponsored listings)',
+        'help': 'Scheduled placements for live venues and events.',
+        'title': 'Top promotions', 'subtitle': '',
     },
     'venues': {
         'label': 'Venues (the one venue list)',
@@ -160,6 +165,8 @@ def _section_record(key, stored):
     stored = stored if isinstance(stored, dict) else {}
     title = stored.get('title')
     subtitle = stored.get('subtitle')
+    if key == 'topPromotions' and subtitle == 'Offers from venues in {area}':
+        subtitle = ''
     record = {
         'key': key,
         'label': defaults['label'],
@@ -757,6 +764,7 @@ def build_public_homepage(settings_obj):
         # Admin-curated venues lead the venue list (tagged "Featured"). Always sent (even with
         # the switch off) — it is a short list and costs one query.
         'featuredVenues': _featured_venues(config['featuredVenueOrder']),
+        'sponsored': public_placements(settings_obj, today) if 'topPromotions' in enabled else [],
         'generatedAt': timezone.now().isoformat(),
     }
 
@@ -767,7 +775,7 @@ def public_cache_key(settings_obj=None):
         if settings_obj is not None else
         Settings.objects.filter(pk=1).values_list('homepage_revision', 'public_version').first()
     ) or (0, 0)
-    return f'homepage:v1:{stamp[0]}:{stamp[1]}:{today_ist().isoformat()}'
+    return f'homepage:v2:{stamp[0]}:{stamp[1]}:{today_ist().isoformat()}'
 
 
 class PublicHomepageView(APIView):
@@ -858,6 +866,7 @@ def admin_payload(settings_obj):
         'revision': settings_obj.homepage_revision,
         'sections': config['sections'],
         'banners': banners,
+        'sponsoredPlacements': admin_placements(settings_obj, today),
         'featuredEvents': [_event_row(e, today, event_ratings) for e in events],
         'featuredVenues': [
             {
@@ -876,6 +885,7 @@ def admin_payload(settings_obj):
             'maxFeaturedEvents': Event.MAX_FEATURED,
             'maxTopEvents': TOP_EVENTS_MAX_LIMIT,
             'maxFeaturedVenues': MAX_FEATURED_VENUES,
+            'maxSponsoredPlacements': MAX_PLACEMENTS,
         },
         'categories': [{'key': k, 'label': v} for k, v in CATEGORIES],
         'imageSpec': BANNER_IMAGE_SPEC,
@@ -938,6 +948,42 @@ class AdminHomepageView(_HomepageAdminView):
 
     def get(self, request):
         return Response(admin_payload(Settings.load()))
+
+
+class AdminSponsoredPlacementsView(_HomepageAdminView):
+    """Replace the scheduled placements using the editor's homepage revision."""
+
+    def put(self, request):
+        body = self._body(request)
+        try:
+            placements = clean_placements(body.get('placements'))
+        except ValueError as error:
+            return detail(str(error), status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            settings_obj = _locked_settings()
+            if not _revision_ok(body, settings_obj):
+                return _stale(settings_obj)
+            previous = {placement_key(row): row for row in stored_placements(settings_obj)}
+            added = [
+                row for row in placements if placement_key(row) not in previous
+                or (row['active'] and not previous[placement_key(row)]['active'])
+            ]
+            targets = listing_lookup(added)
+            now = timezone.now()
+            if any(not eligible(targets.get(placement_key(row)), now) for row in added):
+                return detail('Choose an approved venue or a published event.', status.HTTP_400_BAD_REQUEST)
+            settings_obj.homepage = {**(settings_obj.homepage or {}), 'sponsoredPlacements': placements}
+            _saved(settings_obj, ['homepage'])
+            self._audit(request, 'Updated sponsored placements', 'Homepage', f'{len(placements)} placements saved')
+        return Response(admin_payload(settings_obj))
+
+
+class AdminSponsoredListingsView(_HomepageAdminView):
+    def get(self, request):
+        kind = request.query_params.get('kind')
+        if kind not in KINDS:
+            return detail('Choose a venue or event.', status.HTTP_400_BAD_REQUEST)
+        return Response({'listings': picker_listings(kind, request.query_params.get('q', '')[:120])})
 
 
 class AdminHomepageSectionsView(_HomepageAdminView):

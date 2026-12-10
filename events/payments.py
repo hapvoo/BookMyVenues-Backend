@@ -155,6 +155,7 @@ def order_breakdown(data):
 def build_order_fields(user, body, data):
     """The EventOrder.objects.create kwargs — all prices server-computed."""
     event = data['event']
+    address = event.full_address
     return dict(
         event=event,
         event_date=data['event_date'],
@@ -163,7 +164,8 @@ def build_order_fields(user, body, data):
         event_category=visible_category(event),
         # The FULL place, so the ticket still says where to go if the event is
         # later edited or removed. Capped at the column width.
-        location=event.full_address[:250],
+        location=address[:250],
+        ticket_address=address,
         image=event.poster_url,
         date=data['event_date'].date,
         start_time=event.start_time,

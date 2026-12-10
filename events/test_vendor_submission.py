@@ -300,17 +300,61 @@ class ApprovalTests(EventTestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(Event.objects.get(pk=self.event_id).status, Event.Status.PENDING)
 
-    def test_editing_an_approved_event_sends_it_back_for_review(self):
+    def test_editing_an_approved_event_refreshes_public_data_and_keeps_tickets(self):
+        from adminpanel.models import AuditEntry
+        from .notifications import _venue_text
+
         self.patch_admin({'status': 'approved', 'featured': True})
+        event = Event.objects.get(pk=self.event_id)
+        event_date = event.dates.first()
+        order = EventOrder.objects.create(
+            event=event, event_date=event_date, date=event_date.date, status='confirmed',
+            event_name=event.name, start_time=event.start_time, location=event.full_address,
+            items=[{'key': 'adult', 'label': 'Adult', 'price': 400, 'qty': 1}],
+            seats=1, ticket_count=1, subtotal=400, fee=20, amount=420,
+        )
+        original_ticket = order.as_record()
+        public = APIClient()
+        self.assertEqual(public.get('/api/events').data['events'][0]['name'], event.name)
+        self.assertEqual(public.get('/api/events?featured=1').data['events'][0]['name'], event.name)
+
         r = auth(self.vendor).patch(reverse('vendor-event-detail', args=[self.event_id]),
-                                    {'name': 'Renamed Garba', 'ticketTypes': [
+                                    {'name': 'Renamed Garba', 'startTime': '19:30', 'venueName': 'Town Hall',
+                                     'posterUrl': 'https://cdn.example.com/new-poster.jpg', 'ticketTypes': [
                                         {'key': 'adult', 'label': 'Adult', 'price': 1},
                                         {'key': 'child', 'label': 'Child', 'price': 1}]}, format='json')
-        self.assertTrue(r.data['resubmitted'])
-        event = Event.objects.get(pk=self.event_id)
-        self.assertEqual((event.status, event.featured), (Event.Status.PENDING, False))
-        listed = [e['id'] for e in APIClient().get('/api/events').data['events']]
-        self.assertNotIn(self.event_id, listed)
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertFalse(r.data['resubmitted'])
+        slug = event.slug
+        event.refresh_from_db()
+        self.assertEqual((event.status, event.featured, event.slug), (Event.Status.LIVE, True, slug))
+        self.assertEqual(event.ticket_types.get(key='adult').price, 1)
+        self.assertEqual(public.get('/api/events').data['events'][0]['name'], 'Renamed Garba')
+        self.assertEqual(public.get('/api/events?featured=1').data['events'][0]['name'], 'Renamed Garba')
+        seo = public.get(f'/api/seo/event/{slug}').json()
+        self.assertTrue(seo['indexable'])
+        self.assertEqual(seo['event']['name'], 'Renamed Garba')
+        self.assertEqual(seo['event']['startTime'], '19:30')
+        quote = auth(self.customer).post('/api/events/quote', {
+            'eventId': self.event_id, 'eventDateId': event_date.pk, 'tickets': {'adult': 1},
+        }, format='json')
+        self.assertEqual(quote.status_code, 200, quote.data)
+        self.assertEqual(quote.data['subtotal'], 1)
+        order.refresh_from_db()
+        self.assertEqual(order.as_record(), original_ticket)
+        self.assertEqual(_venue_text(order), original_ticket['address'])
+        self.assertTrue(AuditEntry.objects.filter(action='Vendor edited event', target_id=self.event_id).exists())
+
+    def test_editing_an_unpublished_event_keeps_it_hidden(self):
+        self.patch_admin({'status': 'approved'})
+        self.assertEqual(APIClient().get('/api/events').data['events'][0]['id'], self.event_id)
+        self.patch_admin({'status': 'unpublish', 'reviewNotes': 'Temporarily hidden'})
+        response = auth(self.vendor).patch(reverse('vendor-event-detail', args=[self.event_id]),
+                                          {'name': 'Changed', 'status': 'live'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['event']['status'], 'paused')
+        self.assertEqual(response.data['event']['reviewNotes'], 'Temporarily hidden')
+        self.assertEqual(APIClient().get('/api/events').data['events'], [])
 
     def test_admin_still_creates_events_directly(self):
         r = self.admin_c.post('/api/admin/events', {**payload(name='Admin Night'), 'status': 'publish'}, format='json')

@@ -134,6 +134,16 @@ class _Base(APITestCase):
 
 
 class VendorRegistrationTests(_Base):
+    def test_admin_registration_uses_the_same_primary_category_gate(self):
+        client = self.admin_vendor_client(phone=self.vendor.phone)
+        data = sports_draft_data('Cricket Nets')
+        data['details'].update(primaryCategory='Others', categoryGroup='others', customCategory='Arena')
+        draft = VenueDraft.objects.create(vendor=self.vendor, data=data)
+        self.assertEqual(self.submit(draft, client).status_code, 400)
+        result = self.publish(draft, client, primaryCategory='Others', categoryGroup='others')
+        self.assertEqual(result.status_code, 400)
+        self.assertFalse(CustomSubCategory.objects.exists())
+
     def test_an_existing_sub_category_registers_as_before(self):
         draft = VenueDraft.objects.create(vendor=self.vendor, data=sports_draft_data(extra_sports=('Badminton',)))
         response = self.submit(draft)

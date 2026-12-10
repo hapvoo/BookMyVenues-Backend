@@ -240,6 +240,38 @@ def resolve_category(record):
     return stored
 
 
+def registration_category_error(details, *, legacy_category=None, published_category=None):
+    """Validate a draft's venue type or the equivalent public record."""
+    venue_type = str(details.get('primaryCategory') or '').strip()
+    group = str(details.get('categoryGroup') or '').strip()
+    if legacy_category is not None and venue_type in ('', OTHERS) and group in ('', 'others'):
+        if resolve_category({'detail': details, 'category': published_category}) == legacy_category:
+            return None
+
+    category = VENUE_TYPES.get(venue_type) or canonical_category(venue_type)
+    published = canonical_category(published_category)
+    if not venue_type and published_category is not None:
+        category = published
+    expected_group = _GROUP_OF.get((category or '').lower())
+    if not expected_group:
+        return 'Select a primary category: Celebrate, Sports, Gaming, Resorts or Fitness.'
+    if group and group != expected_group:
+        return 'Select a venue type that belongs to the primary category.'
+    if published_category is not None and published != category:
+        return 'The listing category must match the selected venue type.'
+    return None
+
+
+def legacy_registration_category(listing):
+    if listing is None:
+        return None
+    record = listing.record or {}
+    detail = record.get('detail') or {}
+    if detail.get('primaryCategory') == OTHERS or canonical_category(listing.category).lower() not in _GROUP_OF:
+        return resolve_category(record) or listing.category or None
+    return None
+
+
 def _sub_category_names(value):
     """Sub-categories arrive either as a list or as a {name: true} map —
     the wizard uses the map shape for vendor-typed ones. Only truthy keys

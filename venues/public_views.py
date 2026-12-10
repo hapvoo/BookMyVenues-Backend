@@ -9,8 +9,9 @@ Only LIVE listings are ever returned.
 
 from django.utils.decorators import method_decorator
 from django.core.cache import cache
-from django.views.decorators.cache import cache_page
+from django.utils.cache import patch_cache_control
 from rest_framework import status
+from BookMyVenue.public_cache import cache_public_catalogue, public_version
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -130,7 +131,7 @@ def _summary(listing, ratings=None):
     return summary
 
 
-@method_decorator(cache_page(CACHE_SECONDS), name='get')
+@method_decorator(cache_public_catalogue(CACHE_SECONDS), name='get')
 class PublicVenueListView(APIView):
     # Free-text q/locality/pincode run icontains scans, and varying the query
     # by one character defeats the 60s response cache.
@@ -318,9 +319,12 @@ class PublicVenueDetailView(APIView):
         from .seo_catalog import resolve_venue
 
         cache_key = f'venue:detail:{id_or_slug}'
+        version = public_version()
         cached = cache.get(cache_key)
-        if cached is not None:
-            return Response(cached)
+        if isinstance(cached, tuple) and cached[0] == version:
+            response = Response(cached[1])
+            patch_cache_control(response, no_cache=True)
+            return response
 
         queryset = Listing.objects.filter(status=Listing.Status.LIVE)
 
@@ -330,8 +334,10 @@ class PublicVenueDetailView(APIView):
 
         record = venue_record(listing)
         if id_or_slug in (str(listing.pk), listing.slug):
-            cache.set(cache_key, record, CACHE_SECONDS)
-        return Response(record)
+            cache.set(cache_key, (version, record), CACHE_SECONDS)
+        response = Response(record)
+        patch_cache_control(response, no_cache=True)
+        return response
 
 
 def venue_record(listing):

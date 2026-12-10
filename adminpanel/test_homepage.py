@@ -668,6 +668,95 @@ class FeaturedVenuesTests(HomepageTestBase):
         self.assertTrue(Listing.objects.filter(pk=venue.pk, status=Listing.Status.LIVE).exists())
 
 
+class SponsoredPlacementTests(HomepageTestBase):
+    url = '/api/admin/homepage/sponsored'
+    picker = '/api/admin/homepage/sponsored-listings'
+
+    def placement(self, listing, **changes):
+        return {
+            'kind': 'event' if isinstance(listing, Event) else 'venue',
+            'listingId': str(listing.pk), 'startDate': TODAY.isoformat(), 'endDate': TODAY.isoformat(),
+            'priority': 10, 'active': True, **changes,
+        }
+
+    def save(self, *placements, revision=None, client=None):
+        return (client or self.admin_client).put(self.url, {
+            'revision': self.admin_get()['revision'] if revision is None else revision,
+            'placements': placements,
+        }, format='json')
+
+    def test_admin_can_schedule_venue_experiences_and_events_independently_of_coupons(self):
+        coupon = self.create_banner(type='flat', code='VENUE100', value=100, featuredPromotion=True)
+        venue = self.venue('Pool Retreat')
+        event = make_event(name='Festival Night')
+        scheduled = self.venue('Future Sports')
+        expired = self.venue('Expired Listing')
+        inactive = self.venue('Inactive Placement')
+        tomorrow = (TODAY + datetime.timedelta(days=1)).isoformat()
+        yesterday = (TODAY - datetime.timedelta(days=1)).isoformat()
+        response = self.save(
+            self.placement(venue), self.placement(event, priority=1),
+            self.placement(scheduled, startDate=tomorrow, endDate=tomorrow),
+            self.placement(expired, startDate=yesterday, endDate=yesterday),
+            self.placement(inactive, active=False),
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(
+            [row['state'] for row in response.data['sponsoredPlacements']],
+            ['active', 'active', 'scheduled', 'expired', 'inactive'],
+        )
+        page = self.homepage()
+        self.assertEqual([row['name'] for row in page['sponsored']], ['Festival Night', 'Pool Retreat'])
+        self.assertEqual(page['sponsored'][1]['price'], 900)
+        self.assertEqual(page['sponsored'][1]['slug'], venue.slug)
+        self.assertTrue(page['sponsored'][0]['bookable'])
+        self.assertNotIn('contactPhone', page['sponsored'][1])
+        self.assertNotIn('priority', page['sponsored'][0])
+        self.assertIn(coupon['code'], [row['code'] for row in page['promotions']])
+        seo = self.public.get('/api/seo/home').json()['homepage']
+        self.assertEqual(seo['sponsored'], page['sponsored'])
+
+    def test_pausing_venues_and_unpublishing_events_refreshes_cached_placements(self):
+        venue = self.venue('Sunset Hall')
+        event = make_event(name='The Show')
+        self.assertEqual(self.save(self.placement(venue), self.placement(event)).status_code, 200)
+        self.assertEqual(len(self.homepage()['sponsored']), 2)
+        self.admin_client.patch(f'/api/admin/venues/{venue.pk}', {'status': 'paused'}, format='json')
+        self.assertEqual([row['kind'] for row in self.homepage()['sponsored']], ['event'])
+        self.admin_client.patch(f'/api/admin/events/{event.pk}', {'status': 'unpublish'}, format='json')
+        self.assertEqual(self.homepage()['sponsored'], [])
+
+    def test_vendor_suspension_drops_their_live_events_from_sponsored_cards(self):
+        event = make_event(self.vendor, name='Vendor Show')
+        self.assertEqual(self.save(self.placement(event)).status_code, 200)
+        self.assertEqual(len(self.homepage()['sponsored']), 1)
+        response = self.admin_client.patch(f'/api/admin/vendors/{self.vendor.pk}', {'acc': 'suspended'}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.homepage()['sponsored'], [])
+
+    def test_picker_and_writes_require_admin_and_refuse_nonpublic_or_invalid_targets(self):
+        venue = self.venue('Approved Hall')
+        pending = self.venue('Pending Hall', status=Listing.Status.PENDING)
+        hidden = make_event(name='Private Event', status=Event.Status.PAUSED)
+        unit = self.venue('Hall Unit', unit_of=str(venue.pk))
+        customer = jwt_client(self.customer)
+        self.assertEqual(self.save(self.placement(venue), client=customer).status_code, 403)
+        self.assertEqual(customer.get(self.picker, {'kind': 'venue'}).status_code, 403)
+        choices = self.admin_client.get(self.picker, {'kind': 'venue', 'q': 'Hall'}).data['listings']
+        self.assertEqual([row['id'] for row in choices], [str(venue.pk)])
+        for placement in (
+            self.placement(pending), self.placement(hidden), self.placement(unit),
+            self.placement(venue, priority=True), self.placement(venue, active='true'),
+            self.placement(venue, endDate='2000-01-01'),
+        ):
+            self.assertEqual(self.save(placement).status_code, 400)
+        self.assertEqual(self.save(self.placement(venue), self.placement(venue)).status_code, 400)
+        rev = self.admin_get()['revision']
+        self.assertEqual(self.save(self.placement(venue), revision=rev).status_code, 200)
+        self.assertEqual(self.save(revision=rev).status_code, 409)
+        self.assertEqual(len(self.homepage()['sponsored']), 1)
+
+
 class HomepageCacheTests(HomepageTestBase):
 
     def test_published_changes_show_without_a_redeploy_or_cache_wait(self):

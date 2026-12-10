@@ -297,8 +297,9 @@ class AdminApprovalUpdateView(_AdminWriteView):
     detail.unitOf points at this id) so approving the base venue makes its
     pitches/screens bookable too."""
 
+    @transaction.atomic
     def patch(self, request, listing_id):
-        listing = Listing.objects.filter(pk=listing_id).first()
+        listing = Listing.objects.select_for_update().filter(pk=listing_id).first()
         if listing is None:
             return detail('Approval not found.', status.HTTP_404_NOT_FOUND)
         data = self._body(request)
@@ -381,8 +382,9 @@ class AdminVenueUpdateView(_AdminWriteView):
     its unit siblings (detail.unitOf family) move together, in both
     directions — pause hides all, live restores all."""
 
+    @transaction.atomic
     def patch(self, request, listing_id):
-        listing = Listing.objects.filter(pk=listing_id).first()
+        listing = Listing.objects.select_for_update().filter(pk=listing_id).first()
         if listing is None:
             return detail('Venue not found.', status.HTTP_404_NOT_FOUND)
         if listing.status == Listing.Status.DELETED:
@@ -453,6 +455,7 @@ class AdminVenueUpdateView(_AdminWriteView):
             # disabling the split and over-charging the customer.
             config, error = _clean_part_payment(data['partPayment'])
             if error:
+                transaction.set_rollback(True)
                 return detail(error, status.HTTP_400_BAD_REQUEST)
             record = dict(listing.record or {})
             if config is None:
@@ -489,7 +492,7 @@ class AdminVenueUpdateView(_AdminWriteView):
                 f"homepage feature: {'on' if listing.featured else 'off'}",
                 target_id=str(listing.pk),
             )
-        if listing.featured != was_featured or listing.status != previous:
+        if listing.featured != was_featured or listing.status != previous or 'partPayment' in data:
             # Featured venues lead the homepage Spotlight (adminpanel/homepage.py).
             Settings.bump_public_version()
         return Response(venue_row(listing))
@@ -661,6 +664,7 @@ class AdminVendorUpdateView(_AdminWriteView):
                 reason=data.get('reason'),
             )
         if vendor.is_active != was_active:
+            Settings.bump_public_version()
             record_audit(
                 request,
                 'Reactivated vendor' if vendor.is_active else 'Suspended vendor',

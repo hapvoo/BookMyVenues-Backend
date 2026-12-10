@@ -51,7 +51,11 @@ class Settings(models.Model):
     @classmethod
     def bump_public_version(cls):
         """Invalidate the cached public homepage everywhere (one UPDATE)."""
-        cls.objects.filter(pk=1).update(public_version=models.F('public_version') + 1)
+        settings = cls.objects.filter(pk=1)
+        if not settings.update(public_version=models.F('public_version') + 1):
+            _, created = cls.objects.get_or_create(pk=1, defaults={'public_version': 1})
+            if not created:
+                settings.update(public_version=models.F('public_version') + 1)
 
     @classmethod
     def load(cls):

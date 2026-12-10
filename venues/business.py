@@ -931,7 +931,9 @@ def _saved(row, user):
     row.revision = (row.revision or 0) + 1
     row.updated_by = user if getattr(user, 'pk', None) else None
     row.save()
+    from adminpanel.models import Settings
     from .public_views import invalidate_listing_cache
+    Settings.bump_public_version()
     for listing in venue_set(row.listing):
         invalidate_listing_cache(listing)
 

@@ -995,10 +995,8 @@ class VendorEventAccessTests(EventTestCase):
         }
 
     # --- writes never bypass admin approval --------------------------------
-    # Restored originals. Vendors may now SUBMIT and EDIT their own events,
-    # so each test keeps its original name and protection, checked under the
-    # approval flow: nothing a vendor does can make an event live, keep a
-    # changed event live, or remove an event customers hold tickets for.
+    # Vendors can update approved events. Publishing remains an admin action,
+    # and events with sold tickets stay protected from withdrawal.
     # (Full lifecycle coverage: events/test_vendor_submission.py.)
 
     def _public_ids(self):
@@ -1020,9 +1018,7 @@ class VendorEventAccessTests(EventTestCase):
         self.assertEqual(created.vendor, self.owner)
         self.assertNotIn(str(created.id), self._public_ids())
 
-    def test_a_vendor_cannot_edit_their_own_event(self):
-        """…and keep it live: the edit is saved but the event goes back to
-        PENDING and off the public site until approved again."""
+    def test_a_vendor_can_edit_their_own_live_event(self):
         self.assertIn(str(self.event.id), self._public_ids())
         response = self.owner_client.patch(
             reverse('vendor-event-detail', args=[self.event.id]),
@@ -1031,8 +1027,8 @@ class VendorEventAccessTests(EventTestCase):
         self.assertEqual(response.status_code, 200)
         self.event.refresh_from_db()
         self.assertEqual(self.event.name, 'Renamed by vendor')
-        self.assertEqual(self.event.status, Event.Status.PENDING)
-        self.assertNotIn(str(self.event.id), self._public_ids())
+        self.assertEqual(self.event.status, Event.Status.LIVE)
+        self.assertIn(str(self.event.id), self._public_ids())
 
     def test_a_vendor_cannot_publish_or_unpublish(self):
         for wanted in ('live', 'paused', 'draft'):
@@ -1062,9 +1058,7 @@ class VendorEventAccessTests(EventTestCase):
         self.event.refresh_from_db()
         self.assertEqual(self.event.status, Event.Status.LIVE)
 
-    def test_a_vendor_cannot_change_capacity(self):
-        """…of a live event without re-approval: the new capacity is saved
-        but the event leaves the public site until an admin approves it."""
+    def test_a_vendor_can_change_capacity_for_a_live_event(self):
         event_date = self.event.dates.first()
         response = self.owner_client.patch(
             reverse('vendor-event-detail', args=[self.event.id]),
@@ -1075,12 +1069,10 @@ class VendorEventAccessTests(EventTestCase):
         event_date.refresh_from_db()
         self.assertEqual(event_date.capacity, 9999)
         self.event.refresh_from_db()
-        self.assertEqual(self.event.status, Event.Status.PENDING)
-        self.assertNotIn(str(self.event.id), self._public_ids())
+        self.assertEqual(self.event.status, Event.Status.LIVE)
+        self.assertIn(str(self.event.id), self._public_ids())
 
-    def test_a_vendor_cannot_change_prices(self):
-        """…of a live event without re-approval: customers can no longer buy
-        at the new price until an admin approves it."""
+    def test_a_vendor_can_change_prices_for_future_sales(self):
         response = self.owner_client.patch(
             reverse('vendor-event-detail', args=[self.event.id]),
             {'ticketTypes': [
@@ -1091,12 +1083,13 @@ class VendorEventAccessTests(EventTestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.event.refresh_from_db()
-        self.assertEqual(self.event.status, Event.Status.PENDING)
-        self.assertNotIn(str(self.event.id), self._public_ids())
+        self.assertEqual(self.event.status, Event.Status.LIVE)
+        self.assertEqual(self.event.ticket_types.get(key='adult').price, 1)
+        self.assertIn(str(self.event.id), self._public_ids())
 
     def test_a_vendor_cannot_upload_a_poster(self):
         """…that is not a real image file — and an upload never changes the
-        event by itself (the URL only takes effect on a reviewed save)."""
+        event by itself (the URL takes effect when the event is saved)."""
         response = self.owner_client.post(
             reverse('vendor-event-poster', args=[self.event.id]), {}, format='json'
         )

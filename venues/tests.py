@@ -502,14 +502,60 @@ class PublishListingTests(ListingTestBase):
         self.assertEqual(response.data['listing']['status'], 'pending')
 
     def test_republish_keeps_live_status(self):
-        # Grandfathering / self-heal: an approved venue republished by the
-        # vendor must NEVER fall back to pending.
+        from adminpanel.models import AuditEntry
+        from bookings.models import Booking
+        from bookings.slots import today_ist
+        from events.tests import admin_client, make_admin
+        from rest_framework.test import APIClient
+        from venues.models import Listing
+
+        draft_url = f'/api/venues/drafts/{self.draft.id}/submit'
+        self.assertEqual(self.client.post(draft_url, format='json').data['status'], 'pending')
+        self.assertEqual(self.publish(status='live').data['listing']['status'], 'pending')
+        listing = Listing.objects.get(pk=self.draft.id)
+        public = APIClient()
+        url = f'/api/venues/{listing.slug}'
+        self.assertEqual(public.get(url).status_code, 404)
+        self.assertEqual(public.get('/api/venues').data['venues'], [])
+        admin = admin_client(make_admin())
+        approval = admin.patch(f'/api/admin/approvals/{listing.pk}', {'status': 'approved'}, format='json')
+        self.assertEqual(approval.status_code, 200, approval.data)
+        booking = Booking.objects.create(
+            listing=listing, user=self.customer, venue_name=listing.name, date=today_ist(),
+            slots=['19:00 – 20:00'], per_slot=1200, fee=20, amount=1220, status='confirmed',
+        )
+        original_booking = booking.as_record()
+
+        self.assertEqual(public.get(url).data['name'], listing.name)
+        self.assertEqual(public.get('/api/venues').data['venues'][0]['name'], listing.name)
+        response = self.publish(name='Edited Name', price=1500, detail={
+            **LISTING_RECORD['detail'], 'description': 'New description', 'amenities': ['WiFi', 'Parking'],
+        })
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['listing']['status'], 'live')
+        self.assertEqual(public.get(url).data['detail']['description'], 'New description')
+        self.assertEqual(public.get('/api/venues').data['venues'][0]['price'], 1500)
+        self.assertEqual(public.get(f'/api/seo/venue/{listing.slug}').json()['venue']['name'], 'Edited Name')
+        booking.refresh_from_db()
+        self.assertEqual(booking.as_record(), original_booking)
+        self.assertTrue(AuditEntry.objects.filter(action='Vendor edited venue', target_id=listing.pk).exists())
+
+        self.assertEqual(admin.patch(f'/api/admin/venues/{listing.pk}', {'status': 'paused'}, format='json').status_code, 200)
+        response = self.publish(name='Edited While Paused', status='live')
+        self.assertEqual(response.data['listing']['status'], 'paused')
+        self.assertEqual(public.get(url).status_code, 404)
+        self.assertEqual(public.get('/api/venues').data['venues'], [])
+
+    def test_new_venue_cannot_inherit_approval_by_claiming_to_be_a_unit(self):
         from venues.models import Listing
         self.publish()
-        Listing.objects.filter(pk=self.draft.id).update(status='live')
-        response = self.publish(name='Edited Name')
-        self.assertEqual(response.data['listing']['status'], 'live')
-        self.assertEqual(Listing.objects.get(pk=self.draft.id).status, 'live')
+        Listing.objects.filter(pk=self.draft.pk).update(status=Listing.Status.LIVE)
+        second = self.make_full_draft()
+        attempt = self.publish(id=str(second.pk), detail={
+            **LISTING_RECORD['detail'], 'unitOf': str(self.draft.pk), 'unitLabel': 'Hall 2',
+        })
+        self.assertEqual(attempt.status_code, 400, attempt.data)
+        self.assertFalse(Listing.objects.filter(pk=second.pk).exists())
 
     def test_republish_updates_never_duplicates(self):
         self.publish()
@@ -1317,11 +1363,9 @@ class OccasionsEchoTests(ListingTestBase):
 
 
 class OthersCategoryTests(ListingTestBase):
-    """A vendor who picks "Others" types their own category. That free text
-    becomes the venue's real category — "Others" is a wizard choice, not
-    something a customer wants to browse."""
+    """The historical category stays readable, while registration uses supported types."""
 
-    def _publish_others(self, custom='Rooftop Lounge', subs=None):
+    def _legacy_record(self, custom='Rooftop Lounge', subs=None):
         record = {
             **LISTING_RECORD,
             'category': 'Others',
@@ -1333,7 +1377,18 @@ class OthersCategoryTests(ListingTestBase):
                 else {'Sunset Dining': True, 'Live Music': True},
             },
         }
-        r = self.publish(record)
+        return record
+
+    def _publish_others(self, custom='Rooftop Lounge', subs=None):
+        from .models import Listing
+        from .taxonomy import resolve_category
+        record = self._legacy_record(custom, subs)
+        category = resolve_category(record)
+        Listing.objects.create(
+            id=self.draft.pk, vendor=self.vendor, slug='grand-palace-hall', name=record['name'],
+            category=category, record={**record, 'category': category}, status=Listing.Status.LIVE,
+        )
+        r = self.publish({**record, 'name': 'Updated Grand Palace Hall'})
         self.assertIn(r.status_code, (200, 201), r.data)
         return r
 
@@ -1376,16 +1431,14 @@ class OthersCategoryTests(ListingTestBase):
         from .taxonomy import sub_categories_for
         self.assertIn('Sunset Dining', sub_categories_for(self._listing()))
 
-    def test_a_missing_custom_name_never_publishes_as_Others(self):
-        """A half-filled draft falls back rather than categorising a venue
-        as the literal word 'Others'."""
+    def test_a_new_venue_cannot_publish_as_others_even_with_a_supported_record_category(self):
         record = {
             **LISTING_RECORD, 'category': 'Party hall',
             'detail': {**LISTING_RECORD['detail'],
                        'primaryCategory': 'Others', 'customCategory': '   '},
         }
-        self.assertIn(self.publish(record).status_code, (200, 201))
-        self.assertEqual(self._listing().category, 'Party hall')
+        self.assertEqual(self.publish(record).status_code, 400)
+        self.assertEqual(self.publish(self._legacy_record()).status_code, 400)
 
     def test_an_over_long_name_is_trimmed_to_the_column(self):
         self._publish_others(custom='R' * 200)
@@ -1408,3 +1461,6 @@ class OthersCategoryTests(ListingTestBase):
         self.assertEqual(details['customCategory'], 'Rooftop Lounge')
         self.assertEqual(details['primaryCategory'], 'Others')
         self.assertEqual(details['subCategories'], {'Sunset Dining': True})
+        response = self.client.post(f'/api/venues/drafts/{self.draft.id}/submit', format='json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Select a primary category', response.data['message'])

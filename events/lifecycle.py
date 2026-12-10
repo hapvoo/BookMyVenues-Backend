@@ -20,6 +20,7 @@ import datetime
 import logging
 
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import Max
 
 from bookings.slots import IST
@@ -53,12 +54,22 @@ def ended_ids(now=None):
 
 def archive_ended_events(now=None):
     """LIVE events that are over → ENDED. Returns how many moved."""
+    now = now or datetime.datetime.now(tz=IST)
     moved = 0
-    for event in Event.objects.filter(pk__in=ended_ids(now)):
-        event.status = Event.Status.ENDED
-        event.save(update_fields=['status', 'updated_at'])
-        moved += 1
+    for pk in ended_ids(now):
+        with transaction.atomic():
+            event = Event.objects.select_for_update().filter(pk=pk, status=Event.Status.LIVE).first()
+            if event is None:
+                continue
+            last = event.dates.aggregate(last=Max('date'))['last']
+            if last is None or event_end(last, event.start_time, event.end_time) > now:
+                continue
+            event.status = Event.Status.ENDED
+            event.save(update_fields=['status', 'updated_at'])
+            moved += 1
     if moved:
+        from adminpanel.models import Settings
+        Settings.bump_public_version()
         logger.info('Archived %s ended event(s).', moved)
     return moved
 

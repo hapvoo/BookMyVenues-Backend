@@ -170,8 +170,10 @@ class _AdminEventView(APIView):
     def _body(self, request):
         return request.data if isinstance(request.data, dict) else {}
 
-    def _event(self, event_id, *, include_deleted=False):
+    def _event(self, event_id, *, include_deleted=False, for_update=False):
         queryset = Event.objects.select_related('custom_category').prefetch_related('dates', 'ticket_types')
+        if for_update:
+            queryset = queryset.select_for_update(of=('self',))
         if not include_deleted:
             queryset = queryset.exclude(status=Event.Status.DELETED)
         return queryset.filter(pk=event_id).first()
@@ -258,13 +260,15 @@ class AdminEventDetailView(_AdminEventView):
             return detail('Event not found.', status.HTTP_404_NOT_FOUND)
         return Response({'event': _event_row(event)})
 
+    @transaction.atomic
     def patch(self, request, event_id):
-        event = self._event(event_id)
+        event = self._event(event_id, for_update=True)
         if event is None:
             return detail('Event not found.', status.HTTP_404_NOT_FOUND)
 
         body = self._body(request)
         previous_status = event.status
+        previous_address = event.full_address
         was_featured = event.featured
 
         try:
@@ -321,6 +325,7 @@ class AdminEventDetailView(_AdminEventView):
             if 'name' in body:
                 event.slug = unique_slug(event.name, event.pk)
             event.save()
+            event.freeze_order_addresses(previous_address)
             if dates is not None:
                 error = sync_dates(event, dates)
                 if error:
@@ -370,8 +375,9 @@ class AdminEventDetailView(_AdminEventView):
             _audit(request, 'Edited event', event, change='content updated')
         return Response({'event': _event_row(event)})
 
+    @transaction.atomic
     def delete(self, request, event_id):
-        event = self._event(event_id)
+        event = self._event(event_id, for_update=True)
         if event is None:
             return detail('Event not found.', status.HTTP_404_NOT_FOUND)
 

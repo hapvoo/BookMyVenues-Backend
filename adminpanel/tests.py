@@ -1171,14 +1171,17 @@ class ApprovalWorkflowTests(APITestCase):
         self.assertEqual(self.client.get('/api/venues').data['total'], 0)
 
     def test_new_sibling_of_live_base_goes_live_directly(self):
+        from venues.views import _unit_listing_id
+
         self.base.status = 'live'
         self.base.save(update_fields=['status'])
-        draft = VenueDraft.objects.create(vendor=self.vendor)
+        draft = VenueDraft.objects.create(id=_unit_listing_id(self.base.pk, 'Pitch 3'), vendor=self.vendor)
         self.client.force_authenticate(user=self.vendor)
         r = self.client.post('/api/vendors/me/listings', {
             'id': str(draft.id), 'name': 'Turf — Pitch 3', 'price': 800,
             'detail': {'unitOf': str(self.base.id), 'unitLabel': 'Pitch 3'},
         }, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(r.data['listing']['status'], 'live')
 
     def test_bootstrap_venues_excludes_siblings(self):

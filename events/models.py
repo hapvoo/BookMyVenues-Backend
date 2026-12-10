@@ -287,6 +287,18 @@ class Event(models.Model):
         from .location import full_address
         return full_address(self)
 
+    def freeze_order_addresses(self, previous_address):
+        """Keep the displayed address for older tickets when the venue changes."""
+        if previous_address != self.full_address:
+            # Very old tickets captured only a venue or locality name. Keep
+            # their full displayed address and preserve any distinct snapshot.
+            partial = ['', previous_address[:250], *previous_address.split(', ')]
+            self.orders.filter(ticket_address__isnull=True).update(ticket_address=models.Case(
+                models.When(location__in=partial, then=models.Value(previous_address)),
+                default=models.F('location'),
+                output_field=models.TextField(),
+            ))
+
     def __str__(self):
         return f'{self.name} [{self.status}]'
 
@@ -417,6 +429,7 @@ class EventOrder(models.Model):
     event_name = models.CharField(max_length=200, blank=True, default='')
     event_category = models.CharField(max_length=50, blank=True, default='')
     location = models.CharField(max_length=250, blank=True, default='')
+    ticket_address = models.TextField(null=True, editable=False)
     image = models.URLField(max_length=500, blank=True, default='')
     date = models.DateField()
     start_time = models.TimeField(null=True, blank=True)
@@ -548,6 +561,12 @@ class EventOrder(models.Model):
                 return 'completed'
         return 'confirmed'
 
+    @property
+    def booking_address(self):
+        if self.ticket_address is not None:
+            return self.ticket_address or self.location
+        return (self.event.full_address if self.event_id and self.event else '') or self.location
+
     def as_record(self):
         """The camelCase record the frontend expects (cf. Booking.as_record)."""
         return {
@@ -561,12 +580,7 @@ class EventOrder(models.Model):
             'eventName': self.event_name,
             'eventCategory': self.event_category,
             'location': self.location,
-            # The full place for the ticket: the live event's venue, address,
-            # locality and city when the event still exists (orders bought
-            # before addresses were captured still read fully), else the
-            # place frozen on the order at purchase.
-            'address': (self.event.full_address if self.event_id and self.event else '')
-            or self.location,
+            'address': self.booking_address,
             'image': self.image,
             'date': self.date.isoformat(),
             'startTime': self.start_time.strftime('%H:%M') if self.start_time else None,

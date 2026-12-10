@@ -24,6 +24,7 @@ from django.utils.text import slugify
 from .completion import compute_completion
 from .draft_validation import SECTIONS, validate_section
 from .models import Listing, VenueDraft, empty_draft_data
+from .taxonomy import legacy_registration_category, registration_category_error
 from .storage import (
     ALLOWED_TYPES,
     MAX_FILE_SIZE,
@@ -121,7 +122,12 @@ class DraftDetailView(APIView):
 
     def get(self, request, draft_id):
         draft = get_vendor_draft(request, draft_id)
-        return Response(_draft_response(draft, include_status=True))
+        listing = request.user.listings.filter(pk=draft_id).first()
+        return Response({
+            **_draft_response(draft, include_status=True),
+            'listingStatus': listing.status if listing is not None else None,
+            'legacyCategory': legacy_registration_category(listing),
+        })
 
     def delete(self, request, draft_id):
         draft = get_vendor_draft(request, draft_id)
@@ -162,11 +168,18 @@ class DraftSubmitView(APIView):
 
     permission_classes = [IsVendor]
 
+    @transaction.atomic
     def post(self, request, draft_id):
-        draft = get_vendor_draft(request, draft_id)
-
+        draft = get_vendor_draft(request, draft_id, for_update=True)
+        listing = request.user.listings.filter(pk=draft_id).first()
+        category_error = registration_category_error(
+            (draft.data or {}).get('details') or {},
+            legacy_category=legacy_registration_category(listing),
+        )
         # Idempotent: submitting an already-pending draft is not an error.
         if draft.status == VenueDraft.Status.PENDING:
+            if category_error:
+                return _message(category_error, status.HTTP_400_BAD_REQUEST)
             return Response({
                 'draftId': str(draft.id),
                 'status': draft.status,
@@ -179,6 +192,8 @@ class DraftSubmitView(APIView):
                 'Missing: ' + ', '.join(missing),
                 status.HTTP_400_BAD_REQUEST,
             )
+        if category_error:
+            return _message(category_error, status.HTTP_400_BAD_REQUEST)
 
         # QA audit 2026-10-30: 15 of 18 live venues had no coordinates and so
         # vanished from "near me" searches. A submission must now carry a
@@ -318,36 +333,14 @@ def _strip_private_keys(value):
     return value
 
 
-def _resolve_publish_status(record, existing, vendor):
-    """
-    The listing status is SERVER-OWNED — the client's status field is ignored.
-
-    - Existing listing (republish/edit/self-heal): keep its current status.
-      An approved venue never falls back to pending because of a republish.
-    - New unit sibling (detail.unitOf) of the VENDOR'S OWN LIVE base: live
-      immediately — the base venue's approval covers its pitches/screens.
-    - Any other new listing: pending, waiting for admin approval.
-
-    SECURITY: the base must belong to the SAME vendor. Live venue ids are
-    public, so without that check any vendor could point `unitOf` at somebody
-    else's approved venue and have their own listing go live with no review.
-    """
-    if existing is not None:
-        return existing.status
-
-    base_ref = str((record.get('detail') or {}).get('unitOf') or '').strip()
-    if base_ref:
-        try:
-            base = Listing.objects.filter(pk=uuid.UUID(base_ref)).first()
-        except ValueError:
-            base = None
-        if (
-            base is not None
-            and base.status == Listing.Status.LIVE
-            and base.vendor_id == vendor.id
-        ):
-            return Listing.Status.LIVE
-    return Listing.Status.PENDING
+def _unit_listing_id(base_id, label):
+    """Match the vendor portal's deterministic id for a pitch or screen."""
+    digest = 2166136261
+    for character in f'unit:{label}':
+        # JavaScript charCodeAt(0) uses the first UTF-16 code unit.
+        code = int.from_bytes(character.encode('utf-16-le')[:2], 'little')
+        digest = ((digest ^ code) * 16777619) & 0xffffffff
+    return f'{str(base_id)[:-8]}{digest:08x}'
 
 
 def _register_record_subcategories(record, request):
@@ -386,11 +379,12 @@ class VendorListingPublishView(APIView):
     - Owner is stamped from the token, never from the body.
     - If an update arrives without photos, the existing gallery is kept.
     - Status is server-owned: new listings start "pending" (admin approval);
-      republishes keep the current status (see _resolve_publish_status).
+      republishes keep the current status.
     """
 
     permission_classes = [IsVendor]
 
+    @transaction.atomic
     def post(self, request):
         record = request.data
         if not isinstance(record, dict):
@@ -401,7 +395,21 @@ class VendorListingPublishView(APIView):
         except (ValueError, TypeError):
             return _message('A valid listing id (the draftId) is required.', status.HTTP_400_BAD_REQUEST)
 
-        existing = Listing.objects.filter(pk=listing_id).first()
+        detail = record.get('detail') if record.get('detail') is not None else {}
+        if not isinstance(detail, dict):
+            return _message('detail must be an object.', status.HTTP_400_BAD_REQUEST)
+        base_ref = str(detail.get('unitOf') or '').strip()
+        base = None
+        if base_ref:
+            try:
+                base = Listing.objects.select_for_update().filter(pk=uuid.UUID(base_ref)).first()
+            except ValueError:
+                pass
+            if (base is None or base.vendor_id != request.user.id or base.pk == listing_id
+                    or ((base.record or {}).get('detail') or {}).get('unitOf')):
+                return _message('unitOf must reference one of your own venues.', status.HTTP_400_BAD_REQUEST)
+
+        existing = Listing.objects.select_for_update().filter(pk=listing_id).first()
 
         if existing is not None and existing.vendor_id != request.user.id:
             return _message('You do not own this listing.', status.HTTP_403_FORBIDDEN)
@@ -415,27 +423,42 @@ class VendorListingPublishView(APIView):
                     status.HTTP_403_FORBIDDEN,
                 )
 
-        record = dict(record)  # never mutate request.data itself
+        previous = (existing.record or {}) if existing is not None else {}
+        previous_detail = previous.get('detail') or {}
+        if existing is not None and str(previous_detail.get('unitOf') or '') != base_ref:
+            return _message('A listing cannot change its parent venue.', status.HTTP_400_BAD_REQUEST)
 
-        # `unitOf` names this listing's base venue. It drives rating/favourite
-        # folding and the status cascades, so a foreign base would let a
-        # vendor attach themselves to someone else's venue.
-        base_ref = str((record.get('detail') or {}).get('unitOf') or '').strip()
-        if base_ref:
-            try:
-                base = Listing.objects.filter(pk=uuid.UUID(base_ref)).first()
-            except (ValueError, TypeError):
-                base = None
-            if base is None or base.vendor_id != request.user.id:
-                return _message(
-                    'unitOf must reference one of your own venues.',
-                    status.HTTP_400_BAD_REQUEST,
-                )
+        if base is not None:
+            label = str(detail.get('unitLabel') or '').strip()
+            if not label or (existing is None and str(listing_id) != _unit_listing_id(base.pk, label)):
+                return _message('A booking unit needs a valid label and id.', status.HTTP_400_BAD_REQUEST)
+            # A unit inherits approval only as a resource within the same venue.
+            # Its place, category, and listing details all come from the base.
+            record = {
+                **base.record,
+                'name': f'{base.name} — {label}',
+                'category': base.category,
+                'price': record.get('price') or base.record.get('price'),
+                'gallery': [],
+                'detail': {**(base.record.get('detail') or {}), 'unitOf': str(base.pk), 'unitLabel': label},
+            }
+        else:
+            error = registration_category_error(
+                detail, published_category=record.get('category') or '',
+                legacy_category=legacy_registration_category(existing),
+            )
+            if error:
+                return _message(error, status.HTTP_400_BAD_REQUEST)
 
         # The record is echoed VERBATIM to unauthenticated visitors, so bank
         # and payout fields must never survive into it — whatever the wizard
         # happens to spread into the payload.
         record = _strip_private_keys(record)
+
+        # Part-payment settings are controlled from the admin venue panel.
+        record.pop('partPayment', None)
+        if 'partPayment' in previous:
+            record['partPayment'] = previous['partPayment']
 
         if existing is not None and isinstance(record.get('detail'), dict):
             detail = record['detail']
@@ -491,7 +514,12 @@ class VendorListingPublishView(APIView):
         if existing is not None and not record.get('gallery'):
             record['gallery'] = existing.record.get('gallery', [])
 
-        listing_status = _resolve_publish_status(record, existing, request.user)
+        if existing is not None:
+            listing_status = existing.status
+        elif base is not None and base.status == Listing.Status.LIVE:
+            listing_status = Listing.Status.LIVE
+        else:
+            listing_status = Listing.Status.PENDING
         record['id'] = str(listing_id)
         record['status'] = listing_status
 
@@ -535,7 +563,13 @@ class VendorListingPublishView(APIView):
         # offer keeps seeing it for up to a minute and concludes the save
         # silently failed. The record IS replaced wholesale — the staleness was
         # the cache, not a merge.
-        invalidate_listing_cache(listing)
+        if not previous or previous != record:
+            from adminpanel.models import Settings
+            Settings.bump_public_version()
+            invalidate_listing_cache(listing)
+        if existing is not None and base is None and previous != record:
+            from adminpanel.views import record_audit
+            record_audit(request, 'Vendor edited venue', listing.name, 'Listing details updated', target_id=listing.pk)
 
         return Response({'listing': listing.record}, status=status.HTTP_201_CREATED)
 

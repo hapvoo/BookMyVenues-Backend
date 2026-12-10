@@ -534,7 +534,9 @@ def apply_edit(listing, body, admin=None):
                 updated['detail'].pop('mapPin', None)
             _save_listing(sibling, _strip_private_keys(updated))
 
+        from adminpanel.models import Settings
         from venues.public_views import invalidate_listing_cache
+        Settings.bump_public_version()
         invalidate_listing_cache(listing)
         for sibling in siblings:
             invalidate_listing_cache(sibling)

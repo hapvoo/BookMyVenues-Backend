@@ -93,6 +93,8 @@ urlpatterns = [
     # declared before the <id> routes they would otherwise be read as.
     path('homepage', homepage.AdminHomepageView.as_view(), name='admin-homepage'),
     path('homepage/sections', homepage.AdminHomepageSectionsView.as_view(), name='admin-homepage-sections'),
+    path('homepage/sponsored', homepage.AdminSponsoredPlacementsView.as_view(), name='admin-homepage-sponsored'),
+    path('homepage/sponsored-listings', homepage.AdminSponsoredListingsView.as_view(), name='admin-homepage-sponsored-listings'),
     path('homepage/banner-image', homepage.AdminBannerImageView.as_view(), name='admin-homepage-banner-image'),
     path('homepage/banners', homepage.AdminBannersView.as_view(), name='admin-homepage-banners'),
     path('homepage/banners/reorder', homepage.AdminBannersReorderView.as_view(), name='admin-homepage-banners-reorder'),

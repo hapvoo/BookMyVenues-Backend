@@ -29,21 +29,7 @@ def _ticket_lines(order):
 
 
 def _venue_text(order):
-    """The full place, one part per line, without repeats: the venue name,
-    street address, locality and city from the EVENT when it still exists,
-    else the location string frozen on the order at purchase."""
-    event = order.event
-    parts = []
-    if event is not None:
-        parts = [event.venue_name, event.address, event.locality, event.city]
-    seen, lines = set(), []
-    for part in parts:
-        for segment in str(part or '').split(','):
-            segment = segment.strip()
-            if segment and segment.lower() not in seen:
-                seen.add(segment.lower())
-                lines.append(segment)
-    return ', '.join(lines) or order.location
+    return order.booking_address
 
 
 def _ticket_rows(order):
