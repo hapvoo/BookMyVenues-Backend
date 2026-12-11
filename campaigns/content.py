@@ -28,6 +28,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from django.conf import settings
 from django.template.loader import render_to_string
 from django.utils.text import slugify
+from BookMyVenue.emails import _shell_context
 
 LIMITS = {
     'name': 120, 'subject': 150, 'previewText': 200, 'heading': 150,
@@ -253,6 +254,7 @@ def render_template(campaign, *, is_test=False):
         for image in (campaign.images or [])
     ]
     context = {
+        **_shell_context(),
         'subject': campaign.subject.replace(FIRST_NAME_TOKEN, _NAME_SLOT),
         'preview_text': campaign.preview_text.replace(FIRST_NAME_TOKEN, _NAME_SLOT),
         'heading_html': _inline(campaign.heading),
@@ -261,7 +263,6 @@ def render_template(campaign, *, is_test=False):
         'gallery': images[1:],
         'cta_label': campaign.cta_label,
         'cta_url': tracked(campaign.cta_url, campaign),
-        'logo_url': settings.BRAND_LOGO_URL,
         'site_url': site,
         'site_domain': urlparse(site).netloc or site,
         'postal_address': getattr(settings, 'CAMPAIGN_POSTAL_ADDRESS', ''),

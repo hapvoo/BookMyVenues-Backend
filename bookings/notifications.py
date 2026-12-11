@@ -63,7 +63,7 @@ def _send(channel, target, body, subject='', html=None, attachments=None):
 
 
 def _send_email(address, subject, body, html=None, attachments=None):
-    """Resend transport. `html` is optional so callers can send text-only.
+    """Resend transport. Existing text-only callers get the shared HTML shell.
     `attachments` is [(filename, bytes, mime)], sent base64 as Resend expects."""
     import base64
 
@@ -71,6 +71,9 @@ def _send_email(address, subject, body, html=None, attachments=None):
 
     if not settings.RESEND_API_KEY:
         raise OTPSendError('RESEND_API_KEY unset.')
+    if not html:
+        from BookMyVenue.emails import render_notification_html
+        html = render_notification_html(subject, body)
     payload = {
         'from': settings.RESEND_FROM,
         'to': [address],

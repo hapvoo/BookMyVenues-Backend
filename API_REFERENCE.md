@@ -424,12 +424,26 @@ checkedInBy:{name,phone} } }`. Vendor tokens get `403`.
 
 Banner fields (stored on the existing `Settings.banners` records, which checkout still validates
 codes against): `title, text, type(none|complimentary|percent|flat), value, code, minAmount,
-maxDiscount, perUserLimit, from, to, image, imageMobile, imageAlt, showText, showCode, ctaLabel,
+maxDiscount, perUserLimit, from, to, image, imageMobile, imageAlt,
+imageWidth, imageHeight, imageMobileWidth, imageMobileHeight, showText, showCode, ctaLabel,
 ctaUrl ("/path" or https://), category(celebrate|sports|gaming|resorts|events|fitness), terms,
 published, showInHero, featuredPromotion`. A published hero banner needs an `image`. A redeemed
 code's `code`/`type` are locked. Whole-list writes with a stale `revision` → `409 STALE_HOMEPAGE`
-with the latest `homepage`. Image rules (`imageSpec`): desktop 2400×600 recommended (4:1, min
-1200×300), phone 1200×600 (2:1, min 600×300), JPEG/PNG/WebP ≤ 5 MB — derived from the hero CSS.
+with the latest `homepage`. Image rules (`imageSpec`): tablet/desktop 1920×640 recommended
+(3:1, min 1200×400), mobile 1200×600 (2:1, min 600×300), JPEG/PNG/WebP ≤ 5 MB.
+Aim below 1 MB desktop / 500 KB mobile. New uploads reject incorrect ratios with
+`400 IMAGE_DIMENSIONS`; the response includes measured `width` and `height`. Smaller
+accepted images and larger file sizes receive optimization warnings. `imageSpec`
+includes per-slot `recommendedBytes`, `mobileMaxWidth: 640`, and preview frames.
+Existing banners remain editable, including older URLs without dimension metadata.
+The public carousel reserves fixed 3:1 / 2:1 frames and contains legacy artwork
+whole; missing or failed mobile artwork falls back to `image`.
+
+Both URLs and their dimensions already live in `Settings.banners` (JSONField).
+No database migration or storage bucket change is required. Uploads continue to
+use unique `banners/` objects in the configured Supabase bucket and existing
+server-side image optimization. Deploy backend guidance before or alongside the
+admin UI when releasing this change; existing public payload keys are unchanged.
 
 ### Ratings moderation — admin session
 `GET /api/admin/ratings?kind=venue|event|all&visibility=visible|hidden|all&written=1&q=&limit=&offset=`

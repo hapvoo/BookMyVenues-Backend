@@ -7,6 +7,7 @@ from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape
 
 from django.conf import settings
+from django.core.cache import cache
 from django.db import DatabaseError
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
@@ -19,7 +20,7 @@ from events.public_views import event_record, event_summary
 
 from .public_views import venue_record
 from .seo_catalog import (
-    DIRECTORY_PAGE_SIZE, EVENT_PAGE_SIZE, STATIC_PAGES, discovery_index, event_index,
+    CATEGORY_KEYS, DIRECTORY_PAGE_SIZE, EVENT_PAGE_SIZE, STATIC_PAGES, discovery_index, event_index, public_categories,
     guide_link, mapping, md_label, photo, resolve_venue, seo_venues, string, unit_parent,
     venue_card, venue_detail, venue_index,
 )
@@ -44,7 +45,10 @@ def xml_body(tag, entries):
 
 
 def sitemap_entries(catalogue, events):
-    yield from ((path, None) for path in (*STATIC_PAGES, '/venue-directory'))
+    yield from ((path, None) for path in STATIC_PAGES if path != '/events' or events)
+    if catalogue:
+        yield '/venue-directory', None
+    yield from ((f'/categories/{key}', None) for key in public_categories(catalogue))
     yield from ((f'/discover/{slug}', None) for slug in discovery_index(catalogue))
     yield from ((f'/venue/{quote(entry["card"]["slug"], safe="")}', entry['updatedAt'])
                 for entry in sorted(catalogue, key=lambda entry: entry['card']['slug']))
@@ -79,6 +83,24 @@ class SearchView(View):
 
 
 class SitemapView(SearchView):
+    def dispatch(self, request, *args, **kwargs):
+        # Recompute on healthy requests. Only a database outage can use the
+        # last successful XML, and only for five minutes; never cache an error
+        # or manufacture a success-shaped empty sitemap.
+        key = f'public-sitemap:v2:{site_url()}:{kwargs.get("page")}'
+        result = super().dispatch(request, *args, **kwargs)
+        if result.status_code == 200:
+            cache.set(key, result.content, 300)
+        elif result.status_code == 503:
+            previous = cache.get(key)
+            if previous:
+                return HttpResponse(previous, content_type='application/xml; charset=utf-8', headers={
+                    'Cache-Control': 'public, max-age=0, must-revalidate',
+                    'Warning': '110 - "Serving last successful sitemap during temporary origin failure"',
+                    'X-Hapvoo-Sitemap': 'stale',
+                })
+        return result
+
     def get(self, request, page=None):
         base = site_url()
         entries = list(sitemap_entries(venue_index(), event_index()))
@@ -118,6 +140,7 @@ class LlmsView(SearchView):
             '',
             *(f'- [{label}]({base}{path})' for path, label in STATIC_PAGES.items()),
             f'- [Venue directory]({base}/venue-directory)',
+            *(f'- [{key.title()} venues]({base}/categories/{key})' for key in public_categories(catalogue)),
             f'- [XML sitemap]({base}/sitemap.xml)',
         ]
         if guides:
@@ -209,7 +232,7 @@ class PublicDataView(SearchView):
                         .select_related('custom_category').prefetch_related('dates', 'ticket_types')}
             ratings = event_ratings_map(ids)
             events = [clean_event_images(event_summary(detailed[pk], ratings)) for pk in ids if pk in detailed]
-            return page_json({'events': events, **pagination})
+            return page_json({'events': events, 'indexable': bool(events), **pagination})
 
         catalogue = venue_index()
         guides = discovery_index(catalogue)
@@ -229,8 +252,10 @@ class PublicDataView(SearchView):
             if result is None:
                 return page_json(status=404)
             page, pagination = result
-            return page_json({'venues': [row['card'] for row in page], 'guides': links[:MAX_GUIDE_LINKS], **pagination})
-        if section == 'home':
+            return page_json({'venues': [row['card'] for row in page], 'indexable': bool(page), 'guides': links[:MAX_GUIDE_LINKS], **pagination})
+        if section in ('home', 'category'):
+            if section == 'category' and slug not in CATEGORY_KEYS:
+                return page_json(status=404)
             from adminpanel.homepage import build_public_homepage
             from adminpanel.models import Settings
 
@@ -244,9 +269,15 @@ class PublicDataView(SearchView):
                 ]
             upcoming = {event.slug for event in event_index()}
             home['topEvents'] = [clean_event_images(row) for row in home['topEvents'] if row['slug'] in upcoming]
-            category = request.GET.get('category', '')
+            category = slug if section == 'category' else request.GET.get('category', '')
             chosen = [row['card'] for row in catalogue if not category or row['card']['categoryGroup'] == category]
+            result = limited_page(request, chosen, DIRECTORY_PAGE_SIZE)
+            if result is None:
+                return page_json(status=404)
+            selected, pagination = result
             cities = sorted({row['city'] for row in chosen if row['city'] and not row['paused']})
-            return page_json({'venues': chosen[:DIRECTORY_PAGE_SIZE], 'guides': links[:MAX_GUIDE_LINKS],
-                              'cities': cities[:20], 'homepage': home})
+            return page_json({'venues': selected, 'guides': links[:MAX_GUIDE_LINKS],
+                              'cities': cities[:20], 'homepage': home, **pagination,
+                              'indexable': bool(chosen) if not category else category in public_categories(catalogue),
+                              'indexableCategories': public_categories(catalogue)})
         return page_json(status=404)

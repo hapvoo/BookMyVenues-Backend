@@ -12,8 +12,11 @@ Place search for the customer's location picker and the vendor wizard.
     GET /api/geo/regions
         -> {"country": "India", "states": [{name, code, type, districts}]}
 
-    PLACE = {label, locality, city, district, state, country, formattedAddress, lat, lng}
+    PLACE = {label, locality, city, cityVerified, verifiedCity?, district, state,
+             country, formattedAddress, placeId?, provider, lat, lng}
             (lat/lng absent on reverse results — the customer's own point is used)
+            city retains the legacy event matching key; cityVerified and
+            verifiedCity distinguish the display city from an admin fallback.
 
 WHY A SERVER-SIDE PROXY
 
@@ -56,7 +59,8 @@ Results are restricted to GEOCODER_COUNTRY (default 'in'). State and district
 names are matched to the platform's India dataset (venues/regions.py), so a
 place always reports the same spelling the vendor wizard stores. The
 customer's query and coordinates go to the configured provider only — never
-logged or stored here; responses are cached briefly in the process cache.
+logged. OSM responses and failures are cached briefly; Google address content
+is returned for the active view without being stored in the response cache.
 """
 import hashlib
 import logging
@@ -194,9 +198,10 @@ def _place(locality, city, lat=None, lng=None, fallback='', *, district='', stat
     locality = str(locality or '').strip()
     city = str(city or '').strip()
     row = {
-        'label': _join(locality, city) or str(fallback or '').strip(),
+        'label': _join(locality, city) or district or state or str(fallback or '').split(',')[0].strip(),
         'locality': locality or city,
         'city': city,
+        'cityVerified': bool(city),
         'district': str(district or '').strip(),
         'state': str(state or '').strip(),
         'country': 'India' if _country() == 'in' else '',
@@ -243,13 +248,10 @@ def _nominatim_get(path, params):
 def _nominatim_names(address):
     address = address if isinstance(address, dict) else {}
     locality = (
-        address.get('suburb') or address.get('neighbourhood') or address.get('quarter')
-        or address.get('city_district') or address.get('village') or address.get('town')
+        address.get('neighbourhood') or address.get('quarter') or address.get('suburb')
+        or address.get('city_district') or address.get('village') or address.get('hamlet')
     )
-    city = (
-        address.get('city') or address.get('town') or address.get('state_district')
-        or address.get('county')
-    )
+    city = address.get('city') or address.get('town')
     return locality, city
 
 
@@ -261,13 +263,22 @@ def _nominatim_regions(address):
 
 
 def _nominatim_row(item, with_point=True):
-    address = item.get('address')
+    address = item.get('address') if isinstance(item.get('address'), dict) else {}
     locality, city = _nominatim_names(address)
+    verified_city = bool(city)
+    # `city` is also the legacy event matching key. Retain that key while
+    # explicitly preventing its administrative fallback from being displayed
+    # as a verified city.
+    city = city or (address or {}).get('state_district') or (address or {}).get('county')
     state, district = _nominatim_regions(address)
     point = (item.get('lat'), item.get('lon')) if with_point else (None, None)
-    return _place(locality or (item.get('name') if with_point else None), city, *point,
+    row = _place(locality or (item.get('name') if with_point and not verified_city else None), city, *point,
                   fallback=item.get('display_name') if with_point else '',
                   district=district, state=state, formatted=item.get('display_name'))
+    if row:
+        row['provider'] = 'osm'
+        row['cityVerified'] = verified_city
+    return row
 
 
 def _nominatim_search(query):
@@ -345,21 +356,22 @@ def _components(raw, long_key, short_key):
     for component in raw or []:
         if not isinstance(component, dict):
             continue
+        if not (component.get(long_key) or component.get(short_key)):
+            continue
         for kind in component.get('types') or []:
             found.setdefault(kind, (component.get(long_key), component.get(short_key)))
     return found
 
 
 def _google_names(components):
-    found = {kind: names[0] for kind, names in components.items()}
-    locality = (
-        found.get('sublocality_level_1') or found.get('sublocality')
-        or found.get('neighborhood')
-    )
-    city = (
-        found.get('locality') or found.get('administrative_area_level_3')
-        or found.get('administrative_area_level_2')
-    )
+    found = {kind: names[0] or names[1] for kind, names in components.items()}
+    # Prefer a named neighbourhood, then the most specific sublocality.
+    # Administrative levels describe districts/mandals, not verified cities.
+    locality = next((found[kind] for kind in (
+        'neighborhood', 'sublocality_level_5', 'sublocality_level_4',
+        'sublocality_level_3', 'sublocality_level_2', 'sublocality_level_1', 'sublocality',
+    ) if found.get(kind)), '')
+    city = found.get('locality') or found.get('postal_town')
     return locality, city
 
 
@@ -375,11 +387,21 @@ def _google_regions(components):
     ))
 
 
-def _google_row(components, lat=None, lng=None, formatted=''):
-    locality, city = _google_names(components)
+def _google_row(components, lat=None, lng=None, formatted='', place_id=''):
+    locality, display_city = _google_names(components)
+    city = next((components[kind][0] for kind in (
+        'locality', 'administrative_area_level_3', 'administrative_area_level_2',
+    ) if components.get(kind) and components[kind][0]), '')
     state, district = _google_regions(components)
-    return _place(locality, city, lat, lng, fallback=formatted,
-                  district=district, state=state, formatted=formatted)
+    # Keep the full provider address and ID separate from display names.
+    row = _place(locality or display_city, city, lat, lng, fallback=formatted,
+                 district=district, state=state, formatted=formatted)
+    if row:
+        row.update(placeId=str(place_id or ''), provider='google')
+        row['cityVerified'] = bool(display_city)
+        row['verifiedCity'] = display_city or ''
+        row['locality'] = locality or display_city or row['locality']
+    return row
 
 
 def _google_search(query):
@@ -388,7 +410,7 @@ def _google_search(query):
         location = ((item.get('geometry') or {}).get('location') or {})
         components = _components(item.get('address_components'), 'long_name', 'short_name')
         row = _google_row(components, location.get('lat'), location.get('lng'),
-                          item.get('formatted_address'))
+                          item.get('formatted_address'), item.get('place_id'))
         if row:
             rows.append(row)
     return rows
@@ -400,9 +422,30 @@ def _google_reverse(lat, lng):
         return None
     first = results[0]
     components = _components(first.get('address_components'), 'long_name', 'short_name')
+    original_components = dict(components)
+    # A street/plus-code answer can omit the neighbourhood that appears in
+    # another result for this SAME point. Fill missing components from the
+    # same response; no extra lookup and no substitution of Google's pin.
+    for result in results[1:]:
+        extra = _components(result.get('address_components'), 'long_name', 'short_name')
+        context = ('country', 'administrative_area_level_1', 'administrative_area_level_2',
+                   'administrative_area_level_3', 'locality', 'postal_town')
+        if any(components.get(kind) and extra.get(kind)
+               and components[kind][0] != extra[kind][0] for kind in context):
+            continue
+        for kind, names in extra.items():
+            if names[0] or names[1]:
+                components.setdefault(kind, names)
     # No lat/lng in the row: the customer's point stays theirs; only the
     # NAME comes from Google.
-    return _google_row(components, formatted=first.get('formatted_address'))
+    row = _google_row(components, formatted=first.get('formatted_address'), place_id=first.get('place_id'))
+    original = _google_row(original_components, formatted=first.get('formatted_address'))
+    if row and original:
+        # The existing event matching key and region validation use the first
+        # answer, just as before. Extra results enrich display metadata only.
+        for field in ('city', 'district', 'state'):
+            row[field] = original[field]
+    return row
 
 
 def _places_call(method, path, **kwargs):
@@ -472,7 +515,7 @@ def _places_details(place_id, session=''):
     location = (data or {}).get('location') or {}
     components = _components((data or {}).get('addressComponents'), 'longText', 'shortText')
     return _google_row(components, location.get('latitude'), location.get('longitude'),
-                       (data or {}).get('formattedAddress'))
+                       (data or {}).get('formattedAddress'), (data or {}).get('id') or place_id)
 
 
 # --- Public API -----------------------------------------------------------
@@ -499,7 +542,7 @@ def _attempt(compute):
         return compute()
 
 
-def _cached(key, compute, empty=None, fallback=None):
+def _cached(key, compute, empty=None, fallback=None, cache_content=True):
     """A cached provider answer. On failure: Nominatim `fallback` when one is
     given and allowed, else GeocoderError — remembered for FAILURE_SECONDS so
     the same lookup does not reach the provider again straight away."""
@@ -523,7 +566,11 @@ def _cached(key, compute, empty=None, fallback=None):
                 return value
         cache.set(key, {'__failed__': True}, FAILURE_SECONDS)
         raise error from None
-    cache.set(key, value if value is not None else {}, CACHE_SECONDS)
+    # Google place IDs/coordinates have explicit storage exceptions; full
+    # address content does not. Return it for this view without persisting
+    # the response. Failure throttling and OSM fallback caches still apply.
+    if cache_content:
+        cache.set(key, value if value is not None else {}, CACHE_SECONDS)
     return value
 
 
@@ -556,11 +603,12 @@ def scope_results(rows, state='', district=''):
 def search_places(query, state='', district=''):
     provider = _provider()
     text = _scoped_query(query, state, district)
-    key = 'geo:search:' + _digest(provider, text.lower())
+    key = 'geo:search:v2:' + _digest(provider, text.lower())
     rows = _cached(
         key,
         lambda: _nominatim_search(text) if provider == 'nominatim' else _google_search(text),
         fallback=(lambda: _nominatim_search(text)) if provider == 'google' else None,
+        cache_content=provider != 'google',
     )
     return scope_results(rows, state, district)
 
@@ -570,24 +618,25 @@ def reverse_place(lat, lng):
     # ~110 m buckets: enough for a locality name, and the cache never holds a
     # customer's exact position.
     lat, lng = round(lat, 3), round(lng, 3)
-    key = f'geo:reverse:{provider}:{lat}:{lng}'
+    key = f'geo:reverse:v2:{provider}:{lat}:{lng}'
     return _cached(key, lambda: _nominatim_reverse(lat, lng) if provider == 'nominatim'
                    else _google_reverse(lat, lng),
-                   fallback=(lambda: _nominatim_reverse(lat, lng)) if provider == 'google' else None)
+                   fallback=(lambda: _nominatim_reverse(lat, lng)) if provider == 'google' else None,
+                   cache_content=provider != 'google')
 
 
 def autocomplete_places(query, session='', bias=None):
     _places_key()
     # The bias is rounded to ~1 km for the cache key and the request alike.
     bias = (round(bias[0], 2), round(bias[1], 2)) if bias else None
-    key = 'geo:auto:' + _digest(query.lower(), bias)
-    return _cached(key, lambda: _places_autocomplete(query, session, bias))
+    key = 'geo:auto:v2:' + _digest(query.lower(), bias)
+    return _cached(key, lambda: _places_autocomplete(query, session, bias), cache_content=False)
 
 
 def place_details(place_id, session=''):
     _places_key()
-    key = 'geo:place:' + _digest(place_id)
-    return _cached(key, lambda: _places_details(place_id, session))
+    key = 'geo:place:v2:' + _digest(place_id)
+    return _cached(key, lambda: _places_details(place_id, session), cache_content=False)
 
 
 def _unavailable(error):

@@ -168,6 +168,7 @@ class GeocoderFailureTests(APITestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.data['results'], [{
             'label': 'Medipally, Medchal–Malkajgiri', 'locality': 'Medipally',
+            'cityVerified': False, 'verifiedCity': '', 'provider': 'google', 'placeId': '',
             'city': 'Medchal–Malkajgiri', 'lat': MEDPALLY[0], 'lng': MEDPALLY[1],
             # Matched to the India dataset's spelling, even without a state
             # in the provider's answer (the district name is unique).

@@ -13,13 +13,31 @@ from django.template.loader import render_to_string
 from urllib.parse import urlparse
 
 
+OFFICIAL_LOGO_URL = 'https://hapvoo.com/assets/logo-full.png'
+
+
 def _shell_context():
     site = settings.BRAND_SITE_URL
+    logo = str(settings.BRAND_LOGO_URL or '').strip()
+    try:
+        parsed = urlparse(logo)
+        valid_logo = parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password
+    except ValueError:
+        valid_logo = False
     return {
-        'logo_url': settings.BRAND_LOGO_URL,
+        'logo_url': logo if valid_logo else OFFICIAL_LOGO_URL,
         'site_url': site,
         'site_domain': urlparse(site).netloc or site,
     }
+
+
+def render_notification_html(subject, message):
+    """Brand existing text-only notifications without changing their text,
+    recipients, subject, send triggers or transport. Template autoescaping
+    treats message content as text, never as supplied HTML."""
+    return render_to_string('emails/notification.html', {
+        **_shell_context(), 'subject': subject, 'message': message,
+    })
 
 
 def render_otp_email(code, minutes):

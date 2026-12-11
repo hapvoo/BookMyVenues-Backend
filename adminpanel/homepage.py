@@ -436,6 +436,9 @@ def banner_issues(b):
     issues = []
     if b['showInHero'] and not b['image']:
         issues.append('Text only — add a banner image to show it as an image banner.')
+    if b['showInHero'] and b['image'] and not b['imageMobile']:
+        issues.append('Add a 1200×600px mobile image to fill the 2:1 phone frame. '
+                      'The existing desktop image stays fully visible with plain space around it.')
     if b['type'] in DISCOUNT_TYPES and not b['code']:
         issues.append('Discount without a code — customers cannot redeem it.')
     width, height = _int(b.get('imageWidth')), _int(b.get('imageHeight'))
@@ -573,36 +576,24 @@ def clean_banner(body, current, others, redemptions):
 
 
 # ---------------------------------------------------------------------------
-# Banner image specification — derived from the REAL hero CSS
+# Banner image specification — shared with the admin previews
 # ---------------------------------------------------------------------------
 #
-# Customer site, features/home/home.css + HeroCarousel.jsx:
-#   section padding 40px each side (16px on phones, ≤640px), no max-width,
-#   .hm-hero  min-height: clamp(280px, 23vw, 420px)   (168px on phones)
-#   .hm-hero-img  object-fit: cover, centred
-# With no text over the image the content is shorter than the min-height, so
-# the banner frame is exactly (viewport − 80) × clamp(280, 23vw, 420) on
-# screens wider than 640px, and (viewport − 32) × 168 on phones:
-#   1920px → 1840×420 (4.38:1)   1440px → 1360×331 (4.11:1)
-#   1280px → 1200×294 (4.08:1)   1024px →  944×280 (3.37:1)
-#    768px →  688×280 (2.46:1)    390px →  358×168 (2.13:1)   360px → 328×168 (1.95:1)
-# Laptops and desktops (1217px and up, where 23vw takes over) sit at 4.0–4.4:1,
-# so 4:1 is the design ratio; 2400×600 covers the largest frame at 1x and a
-# 1440px retina laptop at ~1.8x. Phones sit at ~2:1, hence the optional 2:1
-# phone image. A test (adminpanel/test_homepage.py) pins these numbers to the
-# formula, so a CSS change that moves them has to update both.
+# home.css reserves a 2:1 frame at <=640px, otherwise 3:1, independently
+# of image loading or slide selection. Existing off-ratio artwork is contained
+# without cropping. Keep the breakpoint and horizontal margins in sync.
 
 def hero_frame(viewport_width):
     """(width, height) of the hero banner, image-only, at a viewport width."""
-    if viewport_width <= 640:
-        return viewport_width - 32, 168
-    height = min(420, max(280, viewport_width * 0.23))
-    return viewport_width - 80, round(height)
+    mobile = viewport_width <= 640
+    width = max(0, viewport_width - (32 if mobile else 80))
+    return width, round(width / (2 if mobile else 3))
 
 
 PREVIEW_VIEWPORTS = (
     ('Large desktop', 1920), ('Laptop', 1440), ('Small laptop', 1024),
-    ('Tablet', 768), ('Phone', 390),
+    ('Tablet', 768), ('Phone', 390), ('Small phone', 320),
+    ('Phone', 360), ('Phone', 375), ('Large phone', 430),
 )
 
 BANNER_MAX_BYTES = 5 * 1024 * 1024
@@ -610,32 +601,33 @@ BANNER_IMAGE_SPEC = {
     'formats': ['JPEG', 'PNG', 'WebP'],
     'mimeTypes': ['image/jpeg', 'image/png', 'image/webp'],
     'maxBytes': BANNER_MAX_BYTES,
+    'mobileMaxWidth': 640,
     'slots': {
         'desktop': {
-            'label': 'Banner image (desktop, laptop & tablet)',
+            'label': 'Tablet / desktop banner image',
             'usedAt': 'Screens wider than 640px',
-            'recommended': {'width': 2400, 'height': 600},
-            'sharpFrom': {'width': 1920, 'height': 480},
-            'minimum': {'width': 1200, 'height': 300},
-            'ratio': {'label': '4:1', 'value': 4.0, 'warnMin': 3.6, 'warnMax': 4.4,
-                      'min': 2.5, 'max': 6.0},
-            'safeZone': 'Shown whole on every screen wider than 640px: the full '
-                        'banner width at the image’s own shape — never cropped '
-                        'or stretched. Upload every hero banner at the same size '
-                        'so the rotation keeps one height.',
+            'recommended': {'width': 1920, 'height': 640},
+            'sharpFrom': {'width': 1920, 'height': 640},
+            'minimum': {'width': 1200, 'height': 400},
+            'recommendedBytes': 1024 * 1024,
+            'ratio': {'label': '3:1', 'value': 3.0, 'warnMin': 2.99, 'warnMax': 3.01,
+                      'min': 2.99, 'max': 3.01},
+            'safeZone': 'Use 3:1 artwork to fill the frame, never cropped or stretched. '
+                        'Keep essential text away from the side arrows and bottom controls.',
         },
         'mobile': {
-            'label': 'Phone image (optional)',
+            'label': 'Mobile banner image',
             'usedAt': 'Phones (640px and narrower) and the Featured promotions card (2:1)',
             'recommended': {'width': 1200, 'height': 600},
             'sharpFrom': {'width': 1080, 'height': 540},
             'minimum': {'width': 600, 'height': 300},
-            'ratio': {'label': '2:1', 'value': 2.0, 'warnMin': 1.8, 'warnMax': 2.3,
-                      'min': 1.4, 'max': 3.0},
-            'safeZone': 'Without a phone image, phones show the desktop image '
-                        'scaled down whole (small words get hard to read — a phone '
-                        'image fixes that), and the Featured promotions card shows '
-                        'the desktop image whole on a blurred backdrop.',
+            'recommendedBytes': 500 * 1024,
+            'ratio': {'label': '2:1', 'value': 2.0, 'warnMin': 1.99, 'warnMax': 2.01,
+                      'min': 1.99, 'max': 2.01},
+            'safeZone': 'Use 2:1 artwork with legible mobile text. Keep essential text '
+                        'away from the side arrows and bottom controls. Optional for older '
+                        'banners: without it, the whole desktop image fits inside the mobile '
+                        'frame with plain space around it; upload mobile artwork to fill it.',
         },
     },
     'frames': [
@@ -643,9 +635,9 @@ BANNER_IMAGE_SPEC = {
         for label, vw in PREVIEW_VIEWPORTS
     ],
     'notes': [
-        'The uploaded image is the whole banner: it spans the banner width on '
-        'every screen at its own shape — never cropped, stretched or covered '
-        'by text or buttons. The previews show exactly what each screen shows.',
+        'The banner fills the content width: 2:1 on mobile, 3:1 on tablet and desktop. '
+        'Artwork is never cropped or stretched. Older off-ratio artwork stays visible '
+        'with plain space around it until replaced; no blurred background is added.',
         'Several published hero banners rotate in the order of this list, '
         'each opening its own link (or none).',
     ],
@@ -661,9 +653,9 @@ def ratio_warnings(slot, width, height):
     if not spec['ratio']['warnMin'] <= ratio <= spec['ratio']['warnMax']:
         out.append(
             f'The {name} is {width}×{height} ({ratio:.2f}:1); banners are '
-            f'designed for {spec["ratio"]["label"]}. It still shows whole, at its '
-            f'own shape, so it will be {"taller" if ratio < spec["ratio"]["value"] else "shorter"} '
-            f'than {spec["ratio"]["label"]} banners in the rotation.'
+            f'designed for {spec["ratio"]["label"]}. This existing image shows whole '
+            f'inside the fixed frame with plain space around it. Replace it with '
+            f'{spec["recommended"]["width"]}×{spec["recommended"]["height"]}px artwork to fill the frame.'
         )
     sharp = spec['sharpFrom']
     if width < sharp['width'] or height < sharp['height']:
@@ -675,7 +667,7 @@ def ratio_warnings(slot, width, height):
 
 
 def image_problem(slot, width, height):
-    """A hard refusal for an image that would be blurry or badly cropped."""
+    """New uploads must fit the frame; existing stored banners remain editable."""
     spec = BANNER_IMAGE_SPEC['slots'][slot]
     minimum = spec['minimum']
     if width > 8000 or height > 8000:
@@ -690,9 +682,9 @@ def image_problem(slot, width, height):
     if not spec['ratio']['min'] <= ratio <= spec['ratio']['max']:
         return (
             f'This image is {ratio:.2f}:1 — too far from the banner’s '
-            f'{spec["ratio"]["label"]} shape; shown whole it would be far too tall '
-            f'or too thin. Crop it '
-            f'to about {spec["recommended"]["width"]}×{spec["recommended"]["height"]}px.'
+            f'{spec["ratio"]["label"]} shape. Re-export your design at '
+            f'{spec["recommended"]["width"]}×{spec["recommended"]["height"]}px '
+            'so the frame is filled without cutting off promotional text.'
         )
     return None
 
@@ -1287,9 +1279,16 @@ class AdminBannerImageView(APIView):
                           status.HTTP_502_BAD_GATEWAY)
         record_audit(request, 'Uploaded a banner image', upload.name or 'image',
                      f'{slot} {width}×{height}, {upload.size // 1024} KB')
+        warnings = ratio_warnings(slot, width, height)
+        target_bytes = BANNER_IMAGE_SPEC['slots'][slot]['recommendedBytes']
+        if upload.size > target_bytes:
+            warnings.append(
+                f'For faster loading, aim for under {target_bytes // 1024} KB '
+                'using compressed WebP or JPEG.'
+            )
         return Response(
             {'url': url, 'width': width, 'height': height, 'slot': slot,
-             'warnings': ratio_warnings(slot, width, height)},
+             'warnings': warnings},
             status=status.HTTP_201_CREATED,
         )
 

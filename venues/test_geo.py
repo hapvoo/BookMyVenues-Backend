@@ -393,6 +393,7 @@ class GeocodingProxyTests(APITestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.data['results'], [{
             'label': 'Gachibowli, Hyderabad', 'locality': 'Gachibowli', 'city': 'Hyderabad',
+            'cityVerified': True, 'provider': 'osm',
             'lat': 17.4401, 'lng': 78.3489,
             # Hyderabad is also a district name found in one state only.
             'district': 'Hyderabad', 'state': 'Telangana', 'country': 'India',
@@ -407,6 +408,7 @@ class GeocodingProxyTests(APITestCase):
             # The provider only ever sees the ~110 m-rounded point.
             self.assertEqual(network.call_args.kwargs['params']['lat'], 17.461)
         self.assertEqual(r.data['result'], {'label': 'Kondapur, Hyderabad', 'locality': 'Kondapur',
+                                            'cityVerified': True, 'provider': 'osm',
                                             'city': 'Hyderabad', 'district': 'Hyderabad',
                                             'state': 'Telangana', 'country': 'India',
                                             'formattedAddress': ''})

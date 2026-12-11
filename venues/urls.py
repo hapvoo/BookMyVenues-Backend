@@ -14,6 +14,7 @@ urlpatterns = [
     path('seo/venue/<str:ref>', seo_views.VenuePageView.as_view(), name='seo-venue'),
     path('seo/event/<str:ref>', seo_views.EventPageView.as_view(), name='seo-event'),
     path('seo/discover/<slug:slug>', seo_views.PublicDataView.as_view(), {'section': 'discover'}, name='seo-guide'),
+    path('seo/category/<slug:slug>', seo_views.PublicDataView.as_view(), {'section': 'category'}, name='seo-category'),
     path('seo/<str:section>', seo_views.PublicDataView.as_view(), name='seo-collection'),
     # Google Maps short-link resolver (P2) — public, no auth.
     path('maps/resolve', maps.MapsResolveView.as_view(), name='maps-resolve'),

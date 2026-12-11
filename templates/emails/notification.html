@@ -1,0 +1,5 @@
+{% extends "emails/_base.html" %}
+{% block content %}
+  <h1 class="bmv-h1" style="margin:0;font-size:24px;line-height:31px;font-weight:bold;color:#111111;">{{ subject }}</h1>
+  <div style="margin-top:16px;">{{ message|linebreaksbr }}</div>
+{% endblock %}

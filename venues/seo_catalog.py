@@ -33,6 +33,15 @@ STATIC_PAGES = {
     '/cancellation-refund-policy': 'Cancellation and refund policy',
 }
 
+CATEGORY_KEYS = ('celebrate', 'sports', 'gaming', 'resorts', 'fitness')
+
+
+def public_categories(catalogue):
+    """Only real, available parent inventory makes a category indexable."""
+    return [key for key in CATEGORY_KEYS if any(
+        row['card']['categoryGroup'] == key and not row['card']['paused'] for row in catalogue
+    )]
+
 # Each entry has a customer-facing search intent and a verified taxonomy
 # match. The two sport-specific guides use activities saved on the venue.
 DISCOVERY_CATEGORIES = (

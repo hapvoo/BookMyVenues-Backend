@@ -268,10 +268,9 @@ TWOFACTOR_SMS_TEMPLATE = os.environ.get('TWOFACTOR_SMS_TEMPLATE', 'OTP1')
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 # Must be a domain verified in Resend; onboarding@resend.dev works for testing.
 RESEND_FROM = os.environ.get('RESEND_FROM', 'onboarding@resend.dev')
-# Optional: absolute https URL of a logo image (PNG, ~240px wide, transparent).
-# Unset -> the emails fall back to a typographic wordmark, which always renders
-# even when the client blocks images.
-BRAND_LOGO_URL = os.environ.get('BRAND_LOGO_URL', '')
+# Official customer-header wordmark, PNG for broad email-client support.
+# Optional override must be a public HTTPS image; blank uses this live asset.
+BRAND_LOGO_URL = os.environ.get('BRAND_LOGO_URL', '').strip() or 'https://hapvoo.com/assets/logo-full.png'
 # Customer site linked from every email footer. HAPVOO's primary domain is
 # https://hapvoo.com (live since 2026-11-10; the old thebookmyvenues.in
 # 301-redirects to it). Override with BRAND_SITE_URL in the host's env.

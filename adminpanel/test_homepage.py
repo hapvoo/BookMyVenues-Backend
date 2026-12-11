@@ -415,17 +415,17 @@ class BannerImageTests(HomepageTestBase):
 
     @mock.patch('venues.storage.upload_photo', return_value='https://cdn.example.com/banners/x.png')
     def test_a_good_banner_uploads_with_no_warnings(self, upload):
-        response = self.upload(png(2400, 600))
+        response = self.upload(png(1920, 640))
         self.assertEqual(response.status_code, 201, response.data)
-        self.assertEqual((response.data['width'], response.data['height']), (2400, 600))
+        self.assertEqual((response.data['width'], response.data['height']), (1920, 640))
         self.assertEqual(response.data['warnings'], [])
         self.assertTrue(upload.call_args[0][0].startswith('banners/'))
 
     @mock.patch('venues.storage.upload_photo', return_value='https://cdn.example.com/banners/x.jpg')
-    def test_an_off_ratio_or_soft_image_uploads_with_warnings(self, _upload):
+    def test_a_smaller_correct_ratio_image_uploads_with_warnings(self, _upload):
         response = self.upload(jpeg(1500, 500), name='b.jpg', content_type='image/jpeg')
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(len(response.data['warnings']), 2)       # 3:1, and below 1920×480
+        self.assertEqual(len(response.data['warnings']), 1)       # below recommended 1920×640
 
     @mock.patch('venues.storage.upload_photo')
     def test_invalid_files_are_refused_before_anything_is_stored(self, upload):
@@ -459,31 +459,55 @@ class BannerImageTests(HomepageTestBase):
         self.assertEqual(response.data['warnings'], [])
 
     def test_guidance_matches_the_hero_css(self):
-        # features/home/home.css: width = viewport − 80 (− 32 on phones),
-        # min-height clamp(280px, 23vw, 420px), 168px on phones.
-        self.assertEqual(hero_frame(1920), (1840, 420))
-        self.assertEqual(hero_frame(1440), (1360, 331))
-        self.assertEqual(hero_frame(1280), (1200, 294))
-        self.assertEqual(hero_frame(1024), (944, 280))
-        self.assertEqual(hero_frame(768), (688, 280))
-        self.assertEqual(hero_frame(390), (358, 168))
-        # Laptops and desktops sit between 4.0:1 and 4.4:1, so 4:1 is right.
-        for viewport in (1280, 1366, 1440, 1536, 1680, 1920):
+        for viewport in (320, 360, 375, 390, 430, 640, 641, 768, 1024, 1440, 1920):
             width, height = hero_frame(viewport)
-            self.assertTrue(4.0 <= width / height <= 4.4, viewport)
-        desktop = BANNER_IMAGE_SPEC['slots']['desktop']
-        self.assertEqual(desktop['recommended'], {'width': 2400, 'height': 600})
-        self.assertEqual(desktop['ratio']['label'], '4:1')
-        self.assertGreaterEqual(desktop['recommended']['width'], hero_frame(1920)[0])
-        mobile = BANNER_IMAGE_SPEC['slots']['mobile']
-        self.assertEqual(mobile['ratio']['label'], '2:1')
-        for viewport in (360, 390, 414):
-            width, height = hero_frame(viewport)
-            self.assertTrue(1.9 <= width / height <= 2.3, viewport)
-        # The admin page reads the same spec it previews with.
-        self.assertEqual(self.admin_get()['imageSpec']['frames'][0], {
-            'label': 'Large desktop', 'viewport': 1920, 'width': 1840, 'height': 420,
+            mobile = viewport <= 640
+            self.assertEqual(width, viewport - (32 if mobile else 80))
+            self.assertAlmostEqual(height, width / (2 if mobile else 3), delta=0.5)
+        spec = self.admin_get()['imageSpec']
+        self.assertEqual(spec['slots']['desktop']['recommended'], {'width': 1920, 'height': 640})
+        self.assertEqual(spec['slots']['desktop']['ratio']['label'], '3:1')
+        self.assertEqual(spec['slots']['mobile']['recommended'], {'width': 1200, 'height': 600})
+        self.assertEqual(spec['mobileMaxWidth'], 640)
+        self.assertEqual(spec['frames'][0], {
+            'label': 'Large desktop', 'viewport': 1920, 'width': 1840, 'height': 613,
         })
+
+    @mock.patch('venues.storage.upload_photo')
+    def test_device_art_cannot_be_uploaded_to_the_wrong_slot(self, upload):
+        for width, height, slot in ((1920, 640, 'mobile'), (1200, 600, 'desktop'), (2400, 600, 'desktop')):
+            response = self.upload(png(width, height), slot=slot)
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data['code'], 'IMAGE_DIMENSIONS')
+            self.assertIn('Re-export your design', response.data['detail'])
+        upload.assert_not_called()
+
+    @mock.patch('venues.storage.upload_photo', return_value='https://cdn.example.com/banners/real.png')
+    def test_real_image_bytes_reach_the_existing_storage_integration(self, upload):
+        import io
+        from PIL import Image
+        for width, height, slot in ((1920, 640, 'desktop'), (1200, 600, 'mobile')):
+            data = io.BytesIO()
+            Image.new('RGB', (width, height), '#ff6b00').save(data, format='PNG')
+            response = self.upload(data.getvalue(), slot=slot)
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.data['slot'], slot)
+            self.assertEqual(upload.call_args.args[1], data.getvalue())
+            self.assertEqual(upload.call_args.args[2], 'image/png')
+
+    def test_existing_off_ratio_art_remains_editable_with_new_mobile_art(self):
+        banner = self.create_banner(imageWidth=2400, imageHeight=600)
+        response = self.admin_client.patch(f'/api/admin/homepage/banners/{banner["id"]}', {
+            'title': 'Updated title', 'imageMobile': 'https://cdn.example.com/mobile.webp',
+            'imageMobileWidth': 1200, 'imageMobileHeight': 600,
+            'ctaUrl': '/events', 'from': TODAY.isoformat(), 'to': TODAY.isoformat(),
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        hero = self.homepage()['hero'][0]
+        self.assertEqual((hero['imageWidth'], hero['imageHeight']), (2400, 600))
+        self.assertEqual((hero['imageMobileWidth'], hero['imageMobileHeight']), (1200, 600))
+        self.assertEqual(hero['ctaUrl'], '/events')
+        self.assertEqual(hero['title'], 'Updated title')
 
 
 class TopEventsTests(HomepageTestBase):
@@ -960,6 +984,6 @@ class HeroImageBannerDisplayTests(HomepageTestBase):
         self.assertIn('never cropped', words)
         self.assertNotIn('trim', words)
         from adminpanel.homepage import ratio_warnings
-        warning = ratio_warnings('desktop', 1500, 500)[0]
+        warning = ratio_warnings('desktop', 2400, 600)[0]
         self.assertIn('shows whole', warning)
-        self.assertIn('taller than 4:1 banners', warning)
+        self.assertIn('fixed frame with plain space', warning)

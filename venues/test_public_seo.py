@@ -4,6 +4,7 @@ from unittest.mock import patch
 from xml.etree import ElementTree
 
 from django.db import OperationalError
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.utils.text import slugify
 
@@ -19,6 +20,7 @@ from .views import _unique_slug
 @override_settings(PUBLIC_SITE_URL='https://hapvoo.com')
 class PublicSearchTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.vendor = User.objects.create_user(phone='9000012345', name='', role=User.Role.VENDOR)
 
     def venue(self, name, city='Hanumakonda', *, status=Listing.Status.LIVE, **detail):
@@ -172,3 +174,45 @@ class PublicSearchTests(TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response['Cache-Control'], 'no-store')
         self.assertNotContains(response, '<urlset', status_code=503)
+
+    def test_category_pages_and_sitemap_follow_available_inventory_and_approval(self):
+        sports = self.venue('Public cricket')
+        fitness = self.client.get('/api/seo/category/fitness')
+        self.assertEqual(fitness.status_code, 200)
+        self.assertFalse(fitness.json()['indexable'])
+        self.assertEqual(fitness.json()['venues'], [])
+        sport_page = self.client.get('/api/seo/category/sports').json()
+        self.assertTrue(sport_page['indexable'])
+        self.assertEqual(sport_page['venues'][0]['slug'], sports.slug)
+        sitemap = self.sitemap()
+        self.assertIn('https://hapvoo.com/categories/sports', sitemap)
+        self.assertNotIn('https://hapvoo.com/categories/fitness', sitemap)
+        self.assertNotIn('https://hapvoo.com/events', sitemap)
+        self.assertEqual(self.client.get('/api/seo/category/arbitrary').status_code, 404)
+        sports.status = Listing.Status.PENDING
+        sports.save()
+        self.assertNotIn('https://hapvoo.com/categories/sports', self.sitemap())
+
+    def test_location_cookies_and_coordinates_do_not_personalize_public_home(self):
+        venue = self.venue('Default inventory')
+        plain = self.client.get('/api/seo/home').json()
+        personalized = self.client.get('/api/seo/home?lat=0&lng=0&radius=1',
+                                       HTTP_COOKIE='bmv.location.v1=far-away; sessionid=private').json()
+        for key in ('venues', 'cities', 'indexable', 'indexableCategories'):
+            self.assertEqual(plain[key], personalized[key])
+        self.assertEqual(plain['venues'][0]['slug'], venue.slug)
+
+    def test_sitemap_uses_only_bounded_last_success_during_database_outage(self):
+        self.venue('Public cricket')
+        previous = self.client.get('/api/sitemap.xml').content
+        with patch('venues.seo_views.venue_index', side_effect=OperationalError('offline')), \
+                self.assertLogs('venues.seo_views', level='ERROR'):
+            stale = self.client.get('/api/sitemap.xml')
+        self.assertEqual(stale.status_code, 200)
+        self.assertEqual(stale.content, previous)
+        self.assertEqual(stale['X-Hapvoo-Sitemap'], 'stale')
+        cache.clear()
+        with patch('venues.seo_views.venue_index', side_effect=OperationalError('offline')), \
+                self.assertLogs('venues.seo_views', level='ERROR'):
+            expired = self.client.get('/api/sitemap.xml')
+        self.assertEqual(expired.status_code, 503)
