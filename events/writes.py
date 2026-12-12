@@ -116,13 +116,13 @@ def parse_dates(raw, *, require=True, existing=()):
 
 
 def parse_ticket_types(raw, *, require=True):
-    """[{key,label,price,...}] -> normalised list. Adult and child required."""
+    """Any named ticket types; at least one active type must remain."""
     if raw is None:
         if require:
-            raise SlotError('Adult and child ticket prices are required.')
+            raise SlotError('At least one active ticket type is required.')
         return None
     if not isinstance(raw, list) or not raw:
-        raise SlotError('Adult and child ticket prices are required.')
+        raise SlotError('At least one active ticket type is required.')
     if len(raw) > MAX_TICKET_TYPES:
         raise SlotError(f'At most {MAX_TICKET_TYPES} ticket types per event.')
 
@@ -136,13 +136,16 @@ def parse_ticket_types(raw, *, require=True):
         if key in seen:
             raise SlotError(f'Duplicate ticket type: {key}.')
         seen.add(key)
+        admits = positive_int(entry.get('seatsPerTicket', 1), 'Admits', 20)
+        if admits < 1:
+            raise SlotError('Admits must be a positive whole number.')
+        if not text(entry.get('label'), 80):
+            raise SlotError('Each ticket type needs a ticket name.')
         parsed.append({
             'key': key,
             'label': text(entry.get('label') or key.replace('-', ' ').title(), 80),
             'price': positive_int(entry.get('price'), f'{key} price', MAX_TICKET_PRICE),
-            'seats_per_ticket': max(
-                1, positive_int(entry.get('seatsPerTicket', 1), 'seatsPerTicket', 20)
-            ),
+            'seats_per_ticket': admits,
             'max_per_order': positive_int(
                 entry.get('maxPerOrder', 0) or 0, 'maxPerOrder', 100
             ),
@@ -150,11 +153,8 @@ def parse_ticket_types(raw, *, require=True):
             'sort_order': index,
         })
 
-    missing = [k for k in TicketType.REQUIRED_KEYS if k not in seen]
-    if missing:
-        raise SlotError(
-            'Every event needs an "{}" ticket price.'.format('" and "'.join(missing))
-        )
+    if not any(row['is_active'] for row in parsed):
+        raise SlotError('At least one active ticket type is required.')
     return parsed
 
 
@@ -307,7 +307,7 @@ def sync_dates(event, rows):
         sold = seats_sold(event_date)
         if row['capacity'] is not None and row['capacity'] < sold:
             return (
-                f'{date.isoformat()} already has {sold} ticket(s) sold — '
+                f'{date.isoformat()} already has {sold} admission(s) sold — '
                 f'capacity cannot be set below that.'
             )
         changed |= event_date.capacity != row['capacity'] or event_date.is_available != row['is_available']

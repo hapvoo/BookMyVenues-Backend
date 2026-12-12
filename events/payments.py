@@ -148,7 +148,8 @@ def _resolve_date(event, body):
 
 
 def order_breakdown(data):
-    fields = ('items', 'ticketCount', 'seats', 'subtotal', 'feePerTicket', 'fee', 'amount')
+    fields = ('items', 'ticketCount', 'seats', 'totalAdmissions', 'subtotal',
+              'feePerPerson', 'fee', 'amount')
     return {field: data[field] for field in fields}
 
 

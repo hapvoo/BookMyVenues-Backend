@@ -390,7 +390,11 @@ def evaluate(kind, row, *, today=None):
         return INELIGIBLE, 'This is a gym membership. Record the visit from your Members list.'
     if row.checked_in_at is not None:
         return ALREADY_CHECKED_IN, _checked_in_message(row)
-    if row.date != today:
+    overnight_running = False
+    if kind == 'event' and row.date < today:
+        from events.lifecycle import event_end
+        overnight_running = event_end(row.date, row.start_time, row.end_time) > timezone.now()
+    if row.date != today and not overnight_running:
         when = 'was' if row.date < today else 'is'
         return WRONG_DATE, f'This booking {when} for {_date_label(row.date)}, not today.'
     if kind == 'venue':

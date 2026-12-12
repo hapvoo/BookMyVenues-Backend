@@ -6,10 +6,12 @@ Mirrors venues/public_views.py: only LIVE rows are ever returned, list reads
 are cached ~60s, and the availability read is deliberately NOT cached because
 a stale "seats left" would be a lie.
 """
+import datetime
 import uuid
 
 from django.conf import settings
 from django.db.models import F, Q
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from BookMyVenue.public_cache import cache_public_catalogue
 from rest_framework import status
@@ -19,7 +21,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from bookings.demand import demand_band
-from bookings.slots import SlotError, parse_date, today_ist
+from bookings.slots import IST, SlotError, parse_date, today_ist
 from venues.geo import (
     LocationParamError,
     bounding_box,
@@ -201,18 +203,33 @@ def featured_events_q(today=None):
     so a draft, pending, rejected, paused or deleted event never qualifies."""
     today = today or today_ist()
     return (
-        Q(featured=True, dates__date__gte=today, dates__is_available=True)
+        Q(featured=True) & upcoming_dates_q(today)
         & (Q(featured_from__isnull=True) | Q(featured_from__lte=today))
         & (Q(featured_until__isnull=True) | Q(featured_until__gte=today))
     )
 
 
+def upcoming_dates_q(today=None):
+    """Available, unfinished shows, including yesterday's overnight run (IST)."""
+    now = timezone.now().astimezone(IST)
+    today = today or now.date()
+    clock = now.time().replace(tzinfo=None)
+    overnight = Q(end_time__lte=F('start_time'))
+    return Q(dates__is_available=True) & (
+        Q(dates__date__gt=today)
+        | (Q(dates__date=today) & (overnight | Q(end_time__gt=clock)))
+        | (Q(dates__date=today - datetime.timedelta(days=1))
+           & overnight & Q(end_time__gt=clock))
+    )
+
+
 def live_events():
     return (
-        Event.objects.filter(status=Event.Status.LIVE)
+        Event.objects.filter(upcoming_dates_q(), status=Event.Status.LIVE)
         .exclude(slug__in=settings.SEO_EXCLUDED_EVENT_SLUGS)
         .select_related('custom_category')
         .prefetch_related('dates', 'ticket_types')
+        .distinct()
     )
 
 
@@ -308,9 +325,9 @@ class PublicEventListView(APIView):
         place = params.get('place', '').strip()[:100]
         unknown_rows, unknown_total = [], 0
         if place and origin is not None and radius is not None:
-            unpinned = queryset.filter(place_q(place)).filter(
-                Q(latitude__isnull=True) | Q(longitude__isnull=True)
-            )
+            valid_pin = Q(latitude__gte=-90, latitude__lte=90,
+                          longitude__gte=-180, longitude__lte=180) & ~Q(latitude=0, longitude=0)
+            unpinned = queryset.filter(place_q(place)).exclude(valid_pin)
             unknown_total = unpinned.count()
             unknown_rows = list(unpinned[:MAX_LIMIT])
 

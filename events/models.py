@@ -339,14 +339,8 @@ class EventDate(models.Model):
 class TicketType(models.Model):
     """A priced ticket class for one event: Adult, Child, VIP, Couple…
 
-    `adult` and `child` are required by the product (every event quotes both);
-    anything else is optional and vendor-defined. Prices are whole rupees.
+    Organizers define the names and admissions. Prices are whole rupees.
     """
-
-    # The two every event must carry — validated at create/update time.
-    ADULT = 'adult'
-    CHILD = 'child'
-    REQUIRED_KEYS = (ADULT, CHILD)
 
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name='ticket_types')
     key = models.SlugField(max_length=40)          # 'adult', 'vip', 'couple'…
@@ -543,22 +537,14 @@ class EventOrder(models.Model):
         """'confirmed' becomes 'completed' once the show has ended (IST) —
         the same derivation Booking.display_status does for slots — and an
         unpaid order whose hold lapsed reads 'expired'."""
-        from bookings.slots import now_minutes_ist, today_ist
+        from .lifecycle import event_end
 
         if self.hold_expired:
             return 'expired'
         if self.status and self.status != 'confirmed':
             return self.status
-        today = today_ist()
-        if self.date < today:
+        if event_end(self.date, self.start_time, self.end_time) <= timezone.now():
             return 'completed'
-        if self.date == today and self.end_time:
-            end = self.end_time.hour * 60 + self.end_time.minute
-            # 00:00 as an END means midnight — the show runs to day's end.
-            if end == 0:
-                end = 24 * 60
-            if end <= now_minutes_ist():
-                return 'completed'
         return 'confirmed'
 
     @property

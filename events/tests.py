@@ -306,15 +306,15 @@ class TicketPricingTests(EventTestCase):
                 reverse('event-payment-order'), payload, format='json'
             )
 
-    def test_quotes_and_orders_charge_the_configured_fee_for_every_ticket(self):
-        # Adult tickets admit two people each. Capacity and pricing count different things.
+    def test_quotes_and_orders_charge_the_configured_fee_for_every_admission(self):
+        # Adult tickets admit two people each; capacity and fees count admissions.
         TicketType.objects.filter(event=self.event, key='adult').update(seats_per_ticket=2)
         cases = [
-            (1, {'adult': 1}, 500, 1),
-            (1, {'adult': 2}, 1000, 2),
-            (1, {'adult': 5}, 2500, 5),
-            (1, {'adult': 2, 'child': 3}, 1750, 5),
-            (35, {'adult': 2, 'child': 3}, 1750, 175),
+            (1, {'adult': 1}, 500, 2),
+            (1, {'adult': 2}, 1000, 4),
+            (1, {'adult': 5}, 2500, 10),
+            (1, {'adult': 2, 'child': 3}, 1750, 7),
+            (35, {'adult': 2, 'child': 3}, 1750, 245),
             (0, {'adult': 1, 'child': 1}, 750, 0),
         ]
         settings = Settings.load()
@@ -327,7 +327,7 @@ class TicketPricingTests(EventTestCase):
                 self.assertEqual(quote.status_code, 200, quote.data)
                 remaining = quote.data.pop('remaining')
                 self.assertGreater(remaining, 0)
-                self.assertEqual((quote.data['subtotal'], quote.data['feePerTicket'], quote.data['fee']),
+                self.assertEqual((quote.data['subtotal'], quote.data['feePerPerson'], quote.data['fee']),
                                  (subtotal, per_ticket, fee))
                 self.assertEqual(quote.data['amount'], subtotal + fee)
                 with patch('events.payments.create_order', return_value=f'order_fee_{index}') as gateway:
@@ -628,12 +628,13 @@ class AdminEventManagementTests(EventTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('venue', response.data['detail'].lower())
 
-    def test_adult_and_child_prices_are_required(self):
+    def test_adult_only_is_valid_without_a_child_ticket(self):
         response = self.create(
             ticketTypes=[{'key': 'adult', 'label': 'Adult', 'price': 500}]
         )
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('child', response.data['detail'])
+        self.assertEqual(response.status_code, 201, response.data)
+        event = Event.objects.get(pk=response.data['event']['id'])
+        self.assertEqual(list(event.ticket_types.values_list('key', flat=True)), ['adult'])
 
     def test_at_least_one_date_is_required(self):
         response = self.create(dates=[])

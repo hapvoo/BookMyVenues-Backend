@@ -74,7 +74,7 @@ def parse_ticket_request(event, raw_tickets):
 def quote(event, raw_tickets):
     """Price a ticket selection.
 
-    Returns {items, ticketCount, seats, subtotal, feePerTicket, fee, amount}. Raises
+    Returns frozen line items, admissions and per-person fees. Raises
     PricingError for anything the customer may not buy.
     """
     wanted = parse_ticket_request(event, raw_tickets)
@@ -123,14 +123,15 @@ def quote(event, raw_tickets):
             code='MAX_TICKETS',
         )
 
-    fee_per_ticket = _booking_fee()
-    fee = ticket_count * fee_per_ticket
+    fee_per_person = _booking_fee()
+    fee = seats * fee_per_person
     return {
         'items': items,
         'ticketCount': ticket_count,
         'seats': seats,
         'subtotal': subtotal,
-        'feePerTicket': fee_per_ticket,
+        'feePerPerson': fee_per_person,
+        'totalAdmissions': seats,
         'fee': fee,
         'amount': subtotal + fee,
     }

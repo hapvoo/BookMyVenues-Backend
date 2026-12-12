@@ -108,8 +108,10 @@ def date_is_sellable(event, event_date, today=None):
         return False, 'This event is not open for booking.'
     if not event_date.is_available:
         return False, 'This date is not available for booking.'
-    if event_date.date < today:
-        return False, 'Cannot book a past date.'
+    from .lifecycle import event_end
+    now = timezone.now()
+    if event_end(event_date.date, event.start_time, event.end_time) <= now:
+        return False, 'Cannot book a past date.' if event_date.date < today else 'This event date has ended.'
     if event.booking_opens_on and today < event.booking_opens_on:
         return False, (
             f'Bookings for this event open on '
@@ -128,7 +130,7 @@ def check_seats(event, event_date, seats, *, exclude_order_id=None):
     remaining = seats_remaining(event_date, exclude_order_id)
     if remaining is not None and seats > remaining:
         raise InventoryError(
-            'Only {} ticket{} left for this date.'.format(
+            'Only {} admission{} left for this date.'.format(
                 remaining, '' if remaining == 1 else 's'
             ) if remaining else 'This event date is sold out.',
             code='SOLD_OUT',
