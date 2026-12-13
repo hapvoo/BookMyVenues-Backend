@@ -38,6 +38,7 @@ from venues.subcategories import SubCategoryError
 from .catalog import save_category_selection
 from .models import Event, EventOrder
 from .writes import (
+    apply_admin_convenience_fee,
     apply_core_fields,
     has_sold_tickets,
     parse_dates,
@@ -198,6 +199,7 @@ class AdminEventsView(_AdminEventView):
 
         try:
             apply_core_fields(event, body, creating=True)
+            apply_admin_convenience_fee(event, body)
             dates = parse_dates(body.get('dates'))
             ticket_types = parse_ticket_types(body.get('ticketTypes'))
         except SlotError as error:
@@ -269,10 +271,12 @@ class AdminEventDetailView(_AdminEventView):
         body = self._body(request)
         previous_status = event.status
         previous_address = event.full_address
+        previous_fee = event.convenience_fee
         was_featured = event.featured
 
         try:
             apply_core_fields(event, body, creating=False)
+            apply_admin_convenience_fee(event, body)
             existing_dates = [d.date for d in event.dates.all()]
             dates = (
                 parse_dates(body.get('dates'), require=False, existing=existing_dates)
@@ -356,6 +360,11 @@ class AdminEventDetailView(_AdminEventView):
                         return error
 
         event.refresh_from_db()
+        if event.convenience_fee != previous_fee:
+            before = 'global fallback' if previous_fee is None else f'₹{previous_fee}'
+            after = 'global fallback' if event.convenience_fee is None else f'₹{event.convenience_fee}'
+            _audit(request, 'Updated event convenience fee', event,
+                   change=f'per admitted person: {before} → {after}')
         if wanted_featured is not None and event.featured != was_featured:
             _audit(
                 request,

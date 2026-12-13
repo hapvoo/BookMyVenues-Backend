@@ -155,6 +155,10 @@ class Event(models.Model):
     contact_phone = models.CharField(max_length=10, blank=True, default='')
     terms = models.TextField(blank=True, default='')
 
+    # Super-admin override, in rupees per admitted person. NULL inherits the
+    # global fee; zero deliberately waives it. Orders freeze their own fee.
+    convenience_fee = models.PositiveIntegerField(null=True, blank=True)
+
     # Homepage promotion, set by the super admin. Deliberately SEPARATE from
     # `status`: publishing makes an event visible, promoting gives a published
     # one featured placement. Only a LIVE event can carry it — save() clears

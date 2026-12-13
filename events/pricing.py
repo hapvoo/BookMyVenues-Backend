@@ -123,7 +123,7 @@ def quote(event, raw_tickets):
             code='MAX_TICKETS',
         )
 
-    fee_per_person = _booking_fee()
+    fee_per_person = event.convenience_fee if event.convenience_fee is not None else _booking_fee()
     fee = seats * fee_per_person
     return {
         'items': items,

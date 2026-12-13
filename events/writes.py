@@ -61,6 +61,16 @@ def positive_int(value, field, maximum):
     return number
 
 
+def apply_admin_convenience_fee(event, body):
+    """Called only by authenticated super-admin writes, never vendor writes."""
+    if 'convenienceFee' in body:
+        raw = body['convenienceFee']
+        event.convenience_fee = (
+            None if raw is None or raw == '' else
+            positive_int(raw, 'Convenience fee', MAX_TICKET_PRICE)
+        )
+
+
 def parse_dates(raw, *, require=True, existing=()):
     """[{date, capacity, isAvailable, unlimited?}] -> normalised list.
     `unlimited: true` makes the night open to any number of registrations

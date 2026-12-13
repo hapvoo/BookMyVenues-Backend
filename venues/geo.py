@@ -262,9 +262,10 @@ def bounding_box(lat, lng, radius_km):
     d_lat = math.degrees(radius_km / EARTH_RADIUS_KM)
     cos_lat = math.cos(math.radians(lat))
     min_lat, max_lat = max(-90.0, lat - d_lat), min(90.0, lat + d_lat)
-    if cos_lat < 1e-6:
+    angular = radius_km / EARTH_RADIUS_KM
+    if cos_lat < 1e-6 or min_lat <= -90 or max_lat >= 90:
         return min_lat, max_lat, None, None
-    d_lng = math.degrees(radius_km / (EARTH_RADIUS_KM * cos_lat))
+    d_lng = math.degrees(math.asin(min(1.0, math.sin(angular) / cos_lat)))
     if lng - d_lng < -180 or lng + d_lng > 180:
         return min_lat, max_lat, None, None
     return min_lat, max_lat, lng - d_lng, lng + d_lng
@@ -318,15 +319,21 @@ def rank_by_distance(rows, origin, radius_km=None, *, nearest_first=False):
     keeping rows without coordinates at the end in their original order; the
     sort is stable, so equal distances keep the caller's order too.
     """
-    distances = {key: distance_km(origin, lat, lng) for key, lat, lng in rows}
+    exact = {}
+    for key, lat, lng in rows:
+        point = valid_coordinates(lat, lng) if lat is not None and lng is not None else None
+        exact[key] = haversine_km(*origin, *point) if point and origin is not None else None
+    # Filtering and ordering use full precision, matching the browser helper.
+    # Rounding is only for the returned distance label, never for eligibility.
+    distances = {key: round(km, 2) if km is not None else None for key, km in exact.items()}
     keys = [key for key, _lat, _lng in rows]
     if radius_km is not None:
         keys = [
             key for key in keys
-            if distances[key] is not None and distances[key] <= radius_km
+            if exact[key] is not None and exact[key] <= radius_km
         ]
     if nearest_first:
-        keys.sort(key=lambda key: (distances[key] is None, distances[key] or 0.0))
+        keys.sort(key=lambda key: (exact[key] is None, exact[key] or 0.0))
     return keys, distances
 
 

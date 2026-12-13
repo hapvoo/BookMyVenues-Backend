@@ -71,6 +71,7 @@ logger = logging.getLogger(__name__)
 # Keys a vendor may never set — status / promotion / review are the admin's,
 # the organiser is the vendor's own account, and ownership comes from the token.
 ADMIN_ONLY_KEYS = (
+    'convenienceFee', 'convenience_fee', 'feePerPerson',
     'status', 'publish', 'featured', 'reviewNotes', 'organizerName', 'organizerPhone',
     'vendor', 'vendorId', 'createdBy', 'created_by', 'id', 'slug',
 )

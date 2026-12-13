@@ -651,6 +651,7 @@ def event_row(event, sold_by_date=None, order_stats=None):
         'vendorId': event.vendor_id,
         'vendorPhone': event.vendor.phone if event.vendor_id else '',
         'managedBy': 'vendor' if event.vendor_id else 'admin',
+        'convenienceFee': event.convenience_fee,
         'poster': event.poster_url,
         'location': event.location,
         'city': event.city,
