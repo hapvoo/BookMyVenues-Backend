@@ -139,7 +139,7 @@ class OrderView(APIView):
         try:
             order_id = create_order(result.amount, receipt=request.user.phone)
         except RazorpayError as exc:
-            return _message(str(exc), status.HTTP_502_BAD_GATEWAY)
+            return Response(exc.as_record(), status=exc.http_status)
 
         listing = result.listing
         with transaction.atomic():
@@ -168,6 +168,7 @@ class OrderView(APIView):
             'orderId': order_id,
             'keyId': django_settings.RAZORPAY_KEY_ID,
             'amount': result.amount * 100,
+            'currency': 'INR',
             'payNow': result.amount,
             'atVenue': 0,
             'bookingId': booking.id,

@@ -104,7 +104,7 @@ class PaymentOrderView(APIView):
             # this IS the full amount.
             order_id = create_order(data['pay_now'], receipt=request.user.phone)
         except RazorpayError as exc:
-            return _message(str(exc), status.HTTP_502_BAD_GATEWAY)
+            return Response(exc.as_record(), status=exc.http_status)
 
         from .hold_views import _same_reservation, conflict_response
 
@@ -179,6 +179,7 @@ class PaymentOrderView(APIView):
             'orderId': order_id,
             'keyId': django_settings.RAZORPAY_KEY_ID,
             'amount': data['pay_now'] * 100,  # paise, as the widget expects
+            'currency': 'INR',
             'payNow': data['pay_now'],
             'atVenue': data['at_venue'],
             'bookingId': booking.id,
@@ -229,6 +230,11 @@ class PaymentVerifyView(APIView):
         body = request.data if isinstance(request.data, dict) else {}
         order_id = str(body.get('razorpay_order_id') or '')
         payment_id = str(body.get('razorpay_payment_id') or '')
+
+        if not all(isinstance(body.get(field), str) and body[field].strip() for field in (
+            'bookingId', 'razorpay_order_id', 'razorpay_payment_id', 'razorpay_signature',
+        )):
+            return _message('Booking ID and all three Razorpay payment fields are required.', status.HTTP_400_BAD_REQUEST)
 
         booking = Booking.objects.filter(
             pk=str(body.get('bookingId') or ''),

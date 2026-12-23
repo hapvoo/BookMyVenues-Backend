@@ -235,7 +235,7 @@ class EventPaymentOrderView(APIView):
         try:
             order_id = create_order(data['amount'], receipt=request.user.phone)
         except RazorpayError as exc:
-            return _message(str(exc), status.HTTP_502_BAD_GATEWAY)
+            return Response(exc.as_record(), status=exc.http_status)
 
         # THE oversell guarantee: re-check under the date's row lock and
         # create the holding order inside the SAME transaction, so two
@@ -256,6 +256,7 @@ class EventPaymentOrderView(APIView):
             'orderId': order_id,
             'keyId': django_settings.RAZORPAY_KEY_ID,
             'amount': data['amount'] * 100,   # paise, as the widget expects
+            'currency': 'INR',
             'eventOrderId': order.id,
             'breakdown': order_breakdown(data),
         }, status=status.HTTP_201_CREATED)
@@ -329,6 +330,14 @@ class EventPaymentVerifyView(APIView):
         body = request.data if isinstance(request.data, dict) else {}
         order_id = str(body.get('razorpay_order_id') or '')
         payment_id = str(body.get('razorpay_payment_id') or '')
+
+        reference = body.get('eventOrderId') or body.get('orderRef')
+        if not isinstance(reference, str) or not reference.strip() or not all(
+            isinstance(body.get(field), str) and body[field].strip() for field in (
+                'razorpay_order_id', 'razorpay_payment_id', 'razorpay_signature',
+            )
+        ):
+            return _message('Event order ID and all three Razorpay payment fields are required.', status.HTTP_400_BAD_REQUEST)
 
         # Owner-scoped: someone else's order id looks like it does not exist.
         order = EventOrder.objects.filter(

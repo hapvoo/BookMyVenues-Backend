@@ -26,7 +26,6 @@ from .location import clean_maps_link, resolve_maps_link
 from .models import Event, EventDate, EventOrder, TicketType
 
 MAX_DATES = 60          # a season-long Navaratri run is 9-10 nights; 60 is ample
-MAX_TICKET_TYPES = 8
 MAX_CAPACITY = 100_000
 MAX_TICKET_PRICE = 1_000_000
 MAX_GALLERY = 8
@@ -133,9 +132,6 @@ def parse_ticket_types(raw, *, require=True):
         return None
     if not isinstance(raw, list) or not raw:
         raise SlotError('At least one active ticket type is required.')
-    if len(raw) > MAX_TICKET_TYPES:
-        raise SlotError(f'At most {MAX_TICKET_TYPES} ticket types per event.')
-
     seen, parsed = set(), []
     for index, entry in enumerate(raw):
         if not isinstance(entry, dict):
