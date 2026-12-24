@@ -172,6 +172,7 @@ class PhoneOTP(models.Model):
         USER = 'USER', 'User'        # customer login
         VENDOR = 'VENDOR', 'Vendor'  # vendor login / signup
         ADMIN = 'ADMIN', 'Admin'     # super-admin login (2nd step after password)
+        EMPLOYEE = 'EMPLOYEE', 'Employee'
 
     # 10 minutes because the approved DLT template says "valid for 10
     # minutes" — the SMS text is locked once DLT approves it, so the code

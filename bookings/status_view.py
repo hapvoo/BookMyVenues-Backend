@@ -108,12 +108,11 @@ def booking_states(booking):
 
 
 def order_states(order):
-    """(booking_state, payment_state) for an events EventOrder. Tickets are
-    only ever paid online, so there is no at-venue case."""
+    """(booking_state, payment_state) for an event order."""
     return _states(
         order.status, order.display_status,
         hold_expired=order.hold_expired,
-        captured=bool(order.razorpay_payment_id),
+        captured=bool(order.razorpay_payment_id or getattr(order, 'cash_collected', False)),
         offline=False,
         amount=order.amount,
     )

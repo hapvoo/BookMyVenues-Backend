@@ -16,8 +16,8 @@ tickets — the PDF can be rebuilt any time (booking history, a resend) and
 shows identical IDs and QR codes. Numbering follows the order's line items in
 order: "2 × Adult, 1 × Child" -> 01 Adult, 02 Adult, 03 Child.
 
-Tickets exist only for a VERIFIED PAID order: status 'confirmed' and a
-Razorpay payment id. A pending, failed, cancelled, refunded or removed order
+Tickets exist for a confirmed gateway capture or a recorded staff cash sale.
+A pending, failed, cancelled, refunded or removed order
 has no valid tickets (issuable() is False), and verification of a ticket
 always re-reads the order, so a ticket from an order refunded after its PDF
 was sent stops admitting anyone.
@@ -41,8 +41,8 @@ _QR = re.compile(r'BMVT1:([A-Za-z0-9_]{6,20}-\d{2,3}):([A-Z2-7]{%d})' % CODE_LEN
 
 
 def issuable(order):
-    """Only a confirmed, gateway-verified order has valid tickets."""
-    return order.status == 'confirmed' and bool(order.razorpay_payment_id)
+    """A confirmed gateway capture or staff-recorded cash sale issues tickets."""
+    return order.status == 'confirmed' and bool(order.razorpay_payment_id or order.cash_collected)
 
 
 def ticket_id(order_id, number, total):

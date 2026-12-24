@@ -125,6 +125,7 @@ INSTALLED_APPS = [
     'venues',
     'bookings',
     'events',
+    'employees',
     'adminpanel',
     # Memberships, resort packages, big screen surprises (after bookings).
     'offerings',
@@ -225,6 +226,7 @@ REST_FRAMEWORK = {
         # Booking verification / check-in at the gate, per vendor or admin
         # account. Generous for a busy door, far too slow to enumerate IDs.
         'checkin': '60/min',
+        'employee_checkin': '60/min',
         # Excel exports (reports/), per vendor or admin account. Each one
         # builds a whole workbook server-side; a person clicking Export never
         # comes close, a script bulk-pulling data does.
@@ -399,6 +401,12 @@ CORS_ALLOWED_ORIGINS = [
     for origin in os.environ.get('CORS_ALLOWED_ORIGINS', '').split(',')
     if origin.strip()
 ]
+
+EMPLOYEE_CORS_ORIGINS = {
+    origin.strip()
+    for origin in os.environ.get('EMPLOYEE_CORS_ORIGINS', 'https://employee.hapvoo.com').split(',')
+    if origin.strip()
+}
 
 # The admin panel authenticates with a cookie session, so the browser must be
 # allowed to send credentials cross-origin. With credentials on, corsheaders

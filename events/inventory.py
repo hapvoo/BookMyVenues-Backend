@@ -92,7 +92,7 @@ def remaining_after(event_date, sold):
     return max(0, event_date.capacity - sold)
 
 
-def date_is_sellable(event, event_date, today=None):
+def date_is_sellable(event, event_date, today=None, *, walk_in=False):
     """(ok, message) — may a customer buy this date RIGHT NOW?
 
     Checks everything that does not depend on how many seats they want, so
@@ -108,23 +108,25 @@ def date_is_sellable(event, event_date, today=None):
         return False, 'This event is not open for booking.'
     if not event_date.is_available:
         return False, 'This date is not available for booking.'
+    if walk_in and event_date.date != today:
+        return False, 'Cash sales are available on the event date.'
     from .lifecycle import event_end
     now = timezone.now()
     if event_end(event_date.date, event.start_time, event.end_time) <= now:
         return False, 'Cannot book a past date.' if event_date.date < today else 'This event date has ended.'
-    if event.booking_opens_on and today < event.booking_opens_on:
+    if not walk_in and event.booking_opens_on and today < event.booking_opens_on:
         return False, (
             f'Bookings for this event open on '
             f'{event.booking_opens_on:%d %b %Y}.'
         )
-    if event.booking_closes_on and today > event.booking_closes_on:
+    if not walk_in and event.booking_closes_on and today > event.booking_closes_on:
         return False, 'Bookings for this event have closed.'
     return True, ''
 
 
-def check_seats(event, event_date, seats, *, exclude_order_id=None):
+def check_seats(event, event_date, seats, *, exclude_order_id=None, walk_in=False):
     """Validate the requested seats and return the remaining capacity."""
-    ok, message = date_is_sellable(event, event_date)
+    ok, message = date_is_sellable(event, event_date, walk_in=walk_in)
     if not ok:
         raise InventoryError(message, code='DATE_UNAVAILABLE')
     remaining = seats_remaining(event_date, exclude_order_id)
@@ -140,7 +142,7 @@ def check_seats(event, event_date, seats, *, exclude_order_id=None):
 
 
 @transaction.atomic
-def reserve_seats(event, event_date_id, seats, *, exclude_order_id=None):
+def reserve_seats(event, event_date_id, seats, *, exclude_order_id=None, walk_in=False):
     """Lock the date and confirm `seats` capacity units are available.
 
     Returns the LOCKED EventDate. Raises InventoryError when the date cannot
@@ -159,19 +161,19 @@ def reserve_seats(event, event_date_id, seats, *, exclude_order_id=None):
         # Unlimited: registrations never wait on each other — no row lock,
         # nothing to count. (The per-order ticket limit is checked when the
         # order is priced.)
-        check_seats(plain.event, plain, seats, exclude_order_id=exclude_order_id)
+        check_seats(plain.event, plain, seats, exclude_order_id=exclude_order_id, walk_in=walk_in)
         return plain
 
-    locked = (
-        EventDate.objects.select_for_update()
-        .select_related('event')
-        .get(pk=event_date_id, event=event)
-    )
-    check_seats(locked.event, locked, seats, exclude_order_id=exclude_order_id)
+    # Lock in the same order as event configuration writes and cash sales.
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    locked = EventDate.objects.select_for_update().filter(pk=event_date_id, event=event).first()
+    if locked is None:
+        raise InventoryError('That event date was not found.', code='DATE_NOT_FOUND')
+    check_seats(event, locked, seats, exclude_order_id=exclude_order_id, walk_in=walk_in)
     return locked
 
 
-def availability(event, event_date, *, include_counts=False):
+def availability(event, event_date, *, include_counts=False, walk_in=False):
     """The {date, soldOut, available, reason} payload for one night.
 
     Deliberately UNCACHED by its caller — a stale answer about whether a
@@ -186,7 +188,7 @@ def availability(event, event_date, *, include_counts=False):
     sold = seats_sold(event_date)
     remaining = remaining_after(event_date, sold)
     sold_out = remaining == 0            # never for an unlimited date (None)
-    ok, message = date_is_sellable(event, event_date)
+    ok, message = date_is_sellable(event, event_date, walk_in=walk_in)
     payload = {
         'date': event_date.date.isoformat(),
         'soldOut': sold_out,

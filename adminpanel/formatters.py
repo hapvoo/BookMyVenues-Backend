@@ -747,7 +747,7 @@ def format_event_orders():
 
     orders = (
         EventOrder.objects.exclude(status='removed')
-        .select_related('event', 'user')
+        .select_related('event', 'user', 'sold_by_employee')
     )
     return [admin_order_record(order) for order in orders]
 

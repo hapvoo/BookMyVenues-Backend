@@ -439,7 +439,7 @@ class AdminEventOrdersView(_AdminEventView):
         # payment.captured can still find and refund them) but leave the list.
         orders = (
             EventOrder.objects.filter(event=event).exclude(status='removed')
-            .select_related('user', 'event')
+            .select_related('user', 'event', 'sold_by_employee')
         )
         raw_date = request.query_params.get('date')
         if raw_date:
@@ -480,10 +480,10 @@ def admin_order_record(order):
     record['paid'] = order.status in ('confirmed', 'completed')
     record['razorpayOrderId'] = order.razorpay_order_id
     record['razorpayPaymentId'] = order.razorpay_payment_id
-    # Event orders are only ever paid online through Razorpay checkout; the
-    # instrument (UPI/card/…) is not stored, so report 'online' only once a
-    # payment is actually recorded rather than guessing.
-    record['method'] = 'online' if order.razorpay_payment_id else ''
+    # Gateway orders report online once the provider records payment.
+    record['method'] = 'cash' if order.cash_collected else ('online' if order.razorpay_payment_id else '')
+    if order.sold_by_employee_id:
+        record['employeeId'] = order.sold_by_employee.employee_id
     record['refundReason'] = order.refund_reason
     record['refundAmount'] = order.refund_amount
     record['user'] = order.user.phone if order.user_id else ''

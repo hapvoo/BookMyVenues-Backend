@@ -421,6 +421,12 @@ class EventOrder(models.Model):
         settings.AUTH_USER_MODEL, null=True, blank=True,
         on_delete=models.SET_NULL, related_name='event_orders',
     )
+    sold_by_employee = models.ForeignKey(
+        'employees.Employee', null=True, blank=True, editable=False,
+        on_delete=models.PROTECT, related_name='sales',
+    )
+    walk_in_request_id = models.UUIDField(null=True, blank=True, editable=False)
+    cash_collected = models.BooleanField(default=False, editable=False)
 
     # Frozen at purchase time so the ticket still reads correctly after the
     # vendor edits (or deletes) the event.
@@ -459,9 +465,7 @@ class EventOrder(models.Model):
     refund_amount = models.PositiveIntegerField(null=True, blank=True)
 
     confirmation_sent_at = models.DateTimeField(null=True, blank=True)
-    # Entry at the gate — the WHOLE order (every ticket on it) enters at once:
-    # tickets have no IDs of their own, so they cannot be admitted one by one.
-    # Written once by bookings/checkin.py (row lock + conditional UPDATE).
+    # Whole-order entry marker. Employee scans also record individual tickets.
     checked_in_at = models.DateTimeField(null=True, blank=True)
     checked_in_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True,
@@ -482,6 +486,11 @@ class EventOrder(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['sold_by_employee', 'walk_in_request_id'], name='unique_employee_walk_in_request',
+            ),
+        ]
         indexes = [
             # The oversell check always asks about one date.
             models.Index(fields=['event_date', 'status']),
@@ -584,6 +593,7 @@ class EventOrder(models.Model):
             'fee': self.fee,
             'amount': self.amount,
             'checkedInAt': self.checked_in_at.isoformat() if self.checked_in_at else None,
+            **({'method': 'cash', 'walkIn': True} if self.cash_collected else {}),
             'createdAt': self.created_at.isoformat(),
             # Booking Info only — served to the order's own customer, the
             # event's vendor and the admin, never on a public endpoint.

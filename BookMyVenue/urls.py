@@ -20,6 +20,7 @@ from django.urls import include, path
 from BookMyVenue import admin_security
 from adminpanel.homepage import PublicHomepageView
 from adminpanel.public_views import PublicBannersView, PublicConfigView
+from employees.admin_views import EmployeeListView
 
 # Django admin: failed-login lockout, configurable path, can be switched off
 # (BookMyVenue/admin_security.py).
@@ -39,6 +40,9 @@ urlpatterns = [
     path('api/', include('bookings.urls')),
     # Event ticketing (its own /events/* namespace — no overlap with venues).
     path('api/', include('events.urls')),
+    path('api/employees/', include('employees.urls')),
+    path('api/admin/employees', EmployeeListView.as_view()),
+    path('api/admin/employees/', include('employees.admin_urls')),
     # Memberships / resort packages / big screen surprises. Before venues:
     # its venues/<id>/offerings route must not meet the detail catch-all.
     path('api/', include('offerings.urls')),

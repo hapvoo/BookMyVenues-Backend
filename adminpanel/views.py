@@ -841,8 +841,8 @@ class AdminBookingVerifyView(_AdminWriteView):
     exists, its payment / refund / cancellation state, where it is for, and
     its check-in record.
 
-    READ-ONLY by design. It never checks anyone in — entry is recorded only by
-    the venue's own vendor (bookings/checkin.vendor_check_in). POST with a
+    Vendors and assigned employees record entry through their gate endpoints.
+    Verification here is read-only. POST with a
     JSON body (not a GET URL) so the ID stays out of access logs and the
     request is preflighted like every other admin call.
     """

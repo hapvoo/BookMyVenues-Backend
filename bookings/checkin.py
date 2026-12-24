@@ -7,9 +7,8 @@ the ONE booking ID the platform issues for every booking type — the existing
 bookings and event orders alike:
 
   * venue bookings (every category, walk-ins included) — Booking.id;
-  * event tickets — EventOrder.id. One ID covers the whole order: tickets
-    carry no IDs of their own, so an order is admitted as one party
-    ("5 tickets — admits 5"), never ticket by ticket.
+  * event tickets — EventOrder.id and individual ticket references. Vendors
+    admit the remaining party. Employees can admit individual tickets.
 
 Bookings made before the shared format keep their original IDs ('bk_…' venue
 bookings, 'eo_…' event orders) and are still verified by them — no ID is ever
@@ -39,6 +38,7 @@ import logging
 import re
 
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 
 from .models import Booking
@@ -329,19 +329,20 @@ def gate_details(kind, row):
             'dueAtVenue': cash_due(row),
         })
     else:
+        admissions = row.employee_check_ins.aggregate(total=Sum('admissions', default=0))['total'] if row.checked_in_at is None else 0
         base.update({
             'eventName': row.event_name,
             'startTime': row.start_time.strftime('%H:%M') if row.start_time else None,
             'endTime': row.end_time.strftime('%H:%M') if row.end_time else None,
             'tickets': row.ticket_count,
             'admits': row.seats,
+            **({'remainingAdmissions': max(0, row.seats - admissions)} if admissions else {}),
             'items': [
                 {'label': item.get('label'), 'qty': item.get('qty')}
                 for item in (row.items or []) if isinstance(item, dict)
             ],
             'dueAtVenue': 0,
-            # The individual ticket that was scanned / typed, when it was one
-            # (events/tickets.py). Entry is still recorded for the whole order.
+            # The individual ticket that was scanned or typed.
             'ticket': getattr(row, '_ticket', None),
         })
     return base
@@ -390,6 +391,10 @@ def evaluate(kind, row, *, today=None):
         return INELIGIBLE, 'This is a gym membership. Record the visit from your Members list.'
     if row.checked_in_at is not None:
         return ALREADY_CHECKED_IN, _checked_in_message(row)
+    if kind == 'event' and getattr(row, '_ticket', None):
+        used = row.employee_check_ins.filter(ticket_number=row._ticket['number']).first()
+        if used:
+            return ALREADY_CHECKED_IN, 'This ticket has already been checked in.'
     overnight_running = False
     if kind == 'event' and row.date < today:
         from events.lifecycle import event_end
@@ -447,7 +452,8 @@ def _with_ticket(code, message, row):
     kind = f' ({ticket["type"]})' if ticket.get('type') else ''
     note = f'Ticket {ticket["number"]}{of}{kind}. '
     if code == VALID:
-        return note + message + f' Checking in admits the whole order ({row.ticket_count} ticket(s)).'
+        remaining = row.ticket_count - row.employee_check_ins.count()
+        return note + message + f' Checking in admits the remaining {remaining} ticket(s) on this order.'
     return note + message
 
 
@@ -500,10 +506,14 @@ def vendor_check_in(user, raw_id, gate, *, actor=None):
                 pk=row.pk, status='confirmed', checked_in_at__isnull=True,
             ).update(checked_in_at=now, checked_in_by=user)
             if admitted == 1:
+                remaining = verdict['booking'].get('remainingAdmissions')
                 row.checked_in_at, row.checked_in_by = now, user
                 at = _ist(now)
+                message = f'Entry recorded at {at:%I:%M %p}.'
+                if remaining is not None:
+                    message += f' Admitted the remaining {remaining} customer(s).'
                 verdict = _verdict(
-                    CHECKED_IN, f'Entry recorded at {at:%I:%M %p}.', gate_details(kind, row),
+                    CHECKED_IN, message, gate_details(kind, row),
                 )
             else:
                 # Lost a race we could not see under the lock (SQLite):
@@ -596,7 +606,8 @@ def admin_verify(raw_id, *, admin=None):
                 {'label': item.get('label'), 'qty': item.get('qty')}
                 for item in (row.items or []) if isinstance(item, dict)
             ],
-            'paidOnline': row.amount if row.status in ('confirmed', 'refund_pending', 'refunded') else 0,
+            'paidOnline': row.amount if not row.cash_collected and row.status in ('confirmed', 'refund_pending', 'refunded') else 0,
+            **({'method': 'cash', 'paidCash': row.amount} if row.cash_collected else {}),
             'ticket': getattr(row, '_ticket', None),
         })
     return {

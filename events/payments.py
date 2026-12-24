@@ -153,7 +153,7 @@ def order_breakdown(data):
     return {field: data[field] for field in fields}
 
 
-def build_order_fields(user, body, data):
+def build_order_fields(user, body, data, *, customer_phone=None):
     """The EventOrder.objects.create kwargs — all prices server-computed."""
     event = data['event']
     address = event.full_address
@@ -171,8 +171,8 @@ def build_order_fields(user, body, data):
         date=data['event_date'].date,
         start_time=event.start_time,
         end_time=event.end_time,
-        customer_name=_text(body.get('customer'), 150) or user.name,
-        phone=user.phone,
+        customer_name=_text(body.get('customer'), 150) or (user.name if user else ''),
+        phone=customer_phone if customer_phone is not None else (user.phone if user else ''),
         items=data['items'],
         seats=data['seats'],
         ticket_count=data['ticketCount'],

@@ -25,6 +25,8 @@ BEFORE = [
     # sit at its latest migration while bookings is rolled back — it did not
     # exist before these changes either.
     ('offerings', None),
+    # Employee assignments and check-ins depend on later event tables.
+    ('employees', None),
 ]
 
 
@@ -131,3 +133,5 @@ class MigrationPreservesDataTests(TransactionTestCase):
         order = NewEventOrder.objects.get(pk='eo_legacy')
         self.assertEqual((order.ticket_count, order.subtotal, order.fee, order.amount), (2, 1000, 20, 1020))
         self.assertEqual(order.razorpay_payment_id, 'pay_legacy_event')
+        self.assertFalse(order.cash_collected)
+        self.assertIsNone(order.sold_by_employee_id)

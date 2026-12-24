@@ -205,10 +205,12 @@ def venue_cash_owed(booking):
 
 
 def order_money(order):
-    """Money for one event ticket order. Tickets are only sold online."""
+    """Money for one event ticket order."""
     money = Money()
     if _captured(order):
         money.online = order.amount or 0
+    if order.cash_collected:
+        money.cash = order.amount or 0
     _refunds(money, order)
     return money
 
@@ -231,8 +233,10 @@ def online_moment(row):
     return row.paid_at or row.created_at
 
 
-def cash_moment(booking):
-    return booking.collected_at or booking.created_at
+def cash_moment(row):
+    if hasattr(row, 'collected_at'):
+        return row.collected_at or row.created_at
+    return row.paid_at or row.created_at
 
 
 # --- booking / order state for the counts -----------------------------
@@ -418,6 +422,11 @@ def dashboard(period):
             event_t.payments += 1
             add_category('event', order.event_category or 'Event', money.online, money.refunded)
             add_day('event', online_moment(order), money.online)
+        if money.cash and period.contains(cash_moment(order)):
+            event_t.cash += money.cash
+            event_t.payments += 1
+            add_category('event', order.event_category or 'Event', money.cash, 0)
+            add_day('event', cash_moment(order), money.cash)
         if period.contains(count_moment(order, money)):
             event_c.total += 1
             state = row_state(order, money)
