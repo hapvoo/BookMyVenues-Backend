@@ -39,7 +39,12 @@ def _ticket_rows(order):
         if not item.get('qty'):
             continue
         price = int(item.get('price') or 0)
-        subtotal = int(item.get('subtotal') or price * int(item['qty']))
+        subtotal = int(item['subtotal'] if item.get('subtotal') is not None else price * int(item['qty']))
+        free = int(item.get('freeQty') or 0)
+        discount = int(item.get('discount') or 0)
+        if discount:
+            lines.append(f'{item["qty"]} x {item.get("label")} ({free} free, save \u20b9{discount:,}) = \u20b9{subtotal:,}')
+            continue
         lines.append(
             f'{item["qty"]} × {item.get("label")} @ ₹{price:,} = ₹{subtotal:,}'
         )

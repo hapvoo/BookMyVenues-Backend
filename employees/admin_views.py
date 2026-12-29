@@ -259,9 +259,10 @@ class SalesReportView(AdminEmployeeView):
                 key = (str(sale.event_id), line['key'], line['price'])
                 grouped = by_type.setdefault(key, {
                     'eventName': sale.event_name, 'label': line['label'], 'price': line['price'],
-                    'tickets': 0, 'subtotal': 0,
+                    'tickets': 0, 'subtotal': 0, 'freeTickets': 0,
                 })
                 grouped['tickets'] += line['qty']
+                grouped['freeTickets'] += line.get('freeQty', 0)
                 grouped['subtotal'] += line['subtotal']
         paginator = EmployeePagination()
         page = paginator.paginate_queryset(queryset.annotate(employee_entries=Count('employee_check_ins')), request)
@@ -272,6 +273,7 @@ class SalesReportView(AdminEmployeeView):
             'eventName': sale.event_name,
             'items': sale.items,
             'tickets': sale.ticket_count,
+            'freeTickets': sum(line.get('freeQty', 0) for line in sale.items),
             'amount': sale.amount,
             'fee': sale.fee,
             'paymentMethod': 'cash',

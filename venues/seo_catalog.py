@@ -130,7 +130,7 @@ def photo(value):
 
 
 def offer_rows(source):
-    return rows(source, 'offers', 'title code type value minAmount maxDiscount expiry enabled')
+    return rows(source, 'offers', 'id title code type value minAmount maxDiscount expiry enabled managed requiresCode automatic originalPrice sellingPrice percent buy free serviceKey ticketKey')
 
 
 def venue_card(public):
@@ -212,12 +212,14 @@ def venue_index():
             continue
         detail = mapping(record.get('detail'))
         category = canonical_category(record.get('category') or listing.category)
+        from .managed_offers import active_public
+        active = active_public(listing)
         card = venue_card({
             **record, 'id': str(listing.id), 'slug': listing.slug, 'name': record.get('name') or listing.name,
             'category': category, 'categoryGroup': category_group(category), 'subCategories': sub_categories_for(listing),
             'locality': record.get('locality') or listing.locality,
             'status': listing.status, 'paused': bool(detail.get('paused', record.get('paused'))),
-            'offers': detail.get('offers'), 'coordinates': {'lat': listing.latitude, 'lng': listing.longitude},
+            'offers': active if active is not None else detail.get('offers'), 'coordinates': {'lat': listing.latitude, 'lng': listing.longitude},
         })
         card['amenities'] = scalar_list(detail, 'amenities')
         business = getattr(listing, 'business_settings', None)

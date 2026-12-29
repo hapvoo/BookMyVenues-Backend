@@ -11,6 +11,7 @@ from rest_framework.throttling import ScopedRateThrottle
 
 from accounts.serializers import MobileNumberField
 from bookings import checkin
+from bookings.offer_allocations import record_allocations
 from bookings.slots import today_ist
 from events.inventory import InventoryError, availability, check_seats, reserve_seats
 from events.models import Event, EventDate, EventOrder
@@ -85,10 +86,12 @@ def sales_summary(event, day, ticket_types):
         order__in=orders.filter(checked_in_at__isnull=True),
     ).aggregate(total=Sum('admissions', default=0))['total']
     sold = Counter()
+    free = Counter()
     for items in orders.values_list('items', flat=True).iterator():
         for item in items:
             if isinstance(item, dict):
                 sold[item.get('key')] += int(item.get('qty') or 0)
+                free[item.get('key')] += int(item.get('freeQty') or 0)
 
     stock = availability(event, day, include_counts=True, walk_in=True)
     return {
@@ -97,6 +100,7 @@ def sales_summary(event, day, ticket_types):
         'ticketTypes': [{
             **ticket.as_record(),
             'ticketsSold': sold[ticket.key],
+            'freeTickets': free[ticket.key],
             'availableQuantity': (
                 0 if not ticket.is_active
                 else None if stock['remaining'] is None
@@ -223,6 +227,7 @@ class WalkInSaleView(EmployeeView):
             **fields, status='confirmed', cash_collected=True, sold_by_employee=employee,
             walk_in_request_id=request_id, paid_at=timezone.now(), paid_at_source='cash',
         )
+        record_allocations(order)
         return sale_response(order, status=201)
 
 

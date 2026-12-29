@@ -23,7 +23,7 @@ def event_sheets(events, *, owner=None):
     vendor submitted it or it is a published event at one of their venues."""
     admin = owner is None
     events = list(events)
-    stats, by_date = c.event_sales(e.id for e in events)
+    stats, by_date = c.event_sales((e.id for e in events), vendor_revenue=not admin)
 
     def sales(event):
         return stats.get(str(event.id), c.EMPTY_SALES)

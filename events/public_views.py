@@ -98,6 +98,9 @@ def date_rows(event, *, only_sellable=True, include_counts=False):
     return rows
 
 
+from .offers import ordered_types, public_offers, public_ticket
+
+
 def event_summary(event, ratings=None):
     """The card shape: poster, name, place, dates, from-price, availability.
 
@@ -110,7 +113,9 @@ def event_summary(event, ratings=None):
         average, count = ratings.get(str(event.id), (None, 0))
     else:
         average, count = event_rating(event.id)
-    prices = [t.price for t in event.ticket_types.all() if t.is_active]
+    offers = public_offers(event)
+    tickets = [public_ticket(event, t, offers) for t in ordered_types(event, event.ticket_types.all(), offers) if t.is_active]
+    prices = [t.get('sellingPrice', t['price']) for t in tickets]
     dates = date_rows(event)
     return {
         'id': str(event.id),
@@ -139,9 +144,8 @@ def event_summary(event, ratings=None):
         'dates': dates,
         'nextDate': dates[0]['date'] if dates else None,
         'fromPrice': min(prices) if prices else None,
-        'ticketTypes': [
-            t.as_record() for t in event.ticket_types.all() if t.is_active
-        ],
+        'ticketTypes': tickets,
+        'offers': offers,
         # No ticketsLeft / remaining counters — see date_rows' docstring.
         # `soldOut` and `bookable` are what the card needs, and neither of
         # them leaks a number.

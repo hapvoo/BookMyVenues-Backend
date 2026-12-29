@@ -56,6 +56,7 @@ from venues.subcategories import SubCategoryError
 from .catalog import category_for_editor, save_category_selection
 from .models import Event, EventOrder
 from .public_views import _hhmm, date_rows
+from .offers import configure, editable_offers
 from .writes import (
     apply_core_fields,
     has_sold_tickets,
@@ -143,6 +144,7 @@ def vendor_order_record(order):
         **order.as_record(),
         'listingId': str(order.event.listing_id) if order.event.listing_id else None,
         'refundAmount': order.refund_amount,
+        'vendorRevenue': order.vendor_revenue,
     }
 
 
@@ -217,7 +219,7 @@ def vendor_event_record(event, user=None):
                 sold_by_type[key] = sold_by_type.get(key, 0) + int(item.get('qty') or 0)
     ticket_types = []
     for ticket_type in event.ticket_types.all():
-        row = ticket_type.as_record()
+        row = {**ticket_type.as_record(), 'id': ticket_type.pk}
         row['sold'] = sold_by_type.get(str(ticket_type.key), 0)
         ticket_types.append(row)
     return {
@@ -251,10 +253,12 @@ def vendor_event_record(event, user=None):
         'reviewNotes': event.review_notes,
         'dates': dates,
         'ticketTypes': ticket_types,
+        'offers': editable_offers(event, vendor_only=True) if user and event.vendor_id == user.id else [],
+        'ticketOrder': event.ticket_order,
         'salesStatus': sales_status(event, dates),
         'ordersCount': len(confirmed),
         'ticketsSold': sum(o.ticket_count for o in confirmed),
-        'revenue': sum(o.subtotal for o in confirmed),
+        'revenue': sum(o.vendor_revenue for o in confirmed),
         'createdAt': event.created_at.isoformat(),
         'updatedAt': event.updated_at.isoformat(),
         'canEdit': own and event.status != Event.Status.DELETED,
@@ -285,6 +289,7 @@ class VendorEventsView(APIView):
             apply_core_fields(event, body, creating=True, listing_owner=request.user)
             dates = parse_dates(body.get('dates'))
             ticket_types = parse_ticket_types(body.get('ticketTypes'))
+            configure(event, body, ticket_types, admin=False, user=request.user)
         except SlotError as error:
             return _message(str(error), status.HTTP_400_BAD_REQUEST)
 
@@ -346,9 +351,10 @@ class VendorEventDetailView(APIView):
                 if 'dates' in body else None
             )
             ticket_types = (
-                parse_ticket_types(body.get('ticketTypes'), require=False)
+                parse_ticket_types(body.get('ticketTypes'), require=False, event=event)
                 if 'ticketTypes' in body else None
             )
+            configure(event, body, ticket_types, admin=False, user=request.user)
         except SlotError as error:
             return _message(str(error), status.HTTP_400_BAD_REQUEST)
 
@@ -369,7 +375,7 @@ class VendorEventDetailView(APIView):
                 transaction.set_rollback(True)
                 return _message(date_error, status.HTTP_409_CONFLICT)
         if ticket_types is not None:
-            sync_ticket_types(event, ticket_types)
+            sync_ticket_types(event, ticket_types, preserve_order=True)
 
         from adminpanel.models import Settings
         from adminpanel.views import record_audit

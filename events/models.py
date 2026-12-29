@@ -158,6 +158,10 @@ class Event(models.Model):
     # Super-admin override, in rupees per admitted person. NULL inherits the
     # global fee; zero deliberately waives it. Orders freeze their own fee.
     convenience_fee = models.PositiveIntegerField(null=True, blank=True)
+    offers = models.JSONField(default=list, blank=True)
+    ticket_order = models.CharField(max_length=12, default='custom', choices=(
+        ('custom', 'Custom'), ('price_asc', 'Price low to high'), ('price_desc', 'Price high to low'),
+    ))
 
     # Homepage promotion, set by the super admin. Deliberately SEPARATE from
     # `status`: publishing makes an event visible, promoting gives a published
@@ -186,7 +190,7 @@ class Event(models.Model):
     PUBLIC_FIELDS = {
         'name', 'slug', 'description', 'category', 'custom_category_id', 'poster_url', 'gallery', 'venue_name', 'address',
         'locality', 'city', 'latitude', 'longitude', 'maps_link', 'listing_id', 'start_time', 'end_time',
-        'booking_opens_on', 'booking_closes_on', 'status', 'organizer_name', 'terms',
+        'booking_opens_on', 'booking_closes_on', 'status', 'organizer_name', 'terms', 'offers', 'ticket_order',
     }
 
     class Meta:
@@ -445,6 +449,7 @@ class EventOrder(models.Model):
     # [{key, label, qty, price, seatsPerTicket, subtotal}] — priced from the
     # EVENT's ticket types, never from the request body.
     items = models.JSONField(default=list)
+    offer = models.JSONField(default=dict, blank=True)
     # Capacity units this order consumes = Σ(qty × seatsPerTicket). Stored so
     # the oversell check is one SUM() under the row lock instead of a walk
     # over every order's JSON.
@@ -561,6 +566,12 @@ class EventOrder(models.Model):
         return 'confirmed'
 
     @property
+    def vendor_revenue(self):
+        from bookings.offer_rules import platform_subsidy
+        subsidy = platform_subsidy(self.offer, (self.offer or {}).get('discount', 0))
+        return self.subtotal + subsidy
+
+    @property
     def booking_address(self):
         if self.ticket_address is not None:
             return self.ticket_address or self.location
@@ -587,6 +598,11 @@ class EventOrder(models.Model):
             'customer': self.customer_name,
             'phone': self.phone or None,
             'items': self.items,
+            'offer': self.offer or None,
+            'discountAmount': (self.offer or {}).get('discount', 0),
+            'originalSubtotal': self.subtotal + (self.offer or {}).get('discount', 0),
+            'freeTickets': sum(item.get('freeQty', 0) for item in self.items or [] if isinstance(item, dict)),
+            'paidTickets': self.ticket_count - sum(item.get('freeQty', 0) for item in self.items or [] if isinstance(item, dict)),
             'tickets': self.ticket_count,
             'seats': self.seats,
             'subtotal': self.subtotal,

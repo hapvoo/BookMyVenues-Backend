@@ -25,6 +25,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from bookings import payment_record
+from bookings.offer_allocations import record_allocations
 from bookings.razorpay_client import (
     RazorpayError,
     create_order,
@@ -37,6 +38,7 @@ from .catalog import visible_category
 from .inventory import InventoryError, check_seats, reserve_seats
 from .models import Event, EventOrder
 from .pricing import PricingError, quote
+from .offers import held_offer_available
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +63,7 @@ def _inventory_response(error):
     return Response(body, status=http_status)
 
 
-def price_order_request(body):
+def price_order_request(body, *, lock=False, user=None):
     """Validate + price a ticket request. Returns (data, None) or (None, resp).
 
     Shared by the quote endpoint and the order endpoint so the number the
@@ -69,11 +71,12 @@ def price_order_request(body):
     """
     event_ref = str(body.get('eventId') or body.get('eventSlug') or '').strip()
     event = None
+    events = Event.objects.select_for_update() if lock else Event.objects
     if event_ref:
         event = (
-            Event.objects.filter(pk=event_ref).first()
+            events.filter(pk=event_ref).first()
             if _looks_like_uuid(event_ref)
-            else Event.objects.filter(slug=event_ref).first()
+            else events.filter(slug=event_ref).first()
         )
     if event is None:
         return None, _message('Event not found.', status.HTTP_404_NOT_FOUND)
@@ -91,7 +94,7 @@ def price_order_request(body):
         )
 
     try:
-        priced = quote(event, body.get('tickets'))
+        priced = quote(event, body.get('tickets'), body.get('couponCode'), user)
     except PricingError as error:
         return None, _message(str(error), status.HTTP_400_BAD_REQUEST, code=error.code)
 
@@ -117,6 +120,9 @@ def price_order_request(body):
                 f'{field} must be a number.', status.HTTP_400_BAD_REQUEST
             )
 
+    expected = {'expectedOfferId': priced['offer'].get('id'), 'expectedDiscountAmount': priced['discountAmount'], 'expectedFreeTickets': priced['freeTickets'], 'expectedOfferIds': priced['offer'].get('applicationIds', [])}
+    if any(field in body and body[field] != value for field, value in expected.items()):
+        return None, _message('Ticket offers changed. Review the updated total before paying.', status.HTTP_400_BAD_REQUEST, code='AMOUNT_MISMATCH')
     return {'event': event, 'event_date': event_date, **priced}, None
 
 
@@ -149,7 +155,7 @@ def _resolve_date(event, body):
 
 def order_breakdown(data):
     fields = ('items', 'ticketCount', 'seats', 'totalAdmissions', 'subtotal',
-              'feePerPerson', 'fee', 'amount')
+              'feePerPerson', 'fee', 'amount', 'offer', 'discountAmount', 'originalSubtotal', 'freeTickets', 'paidTickets')
     return {field: data[field] for field in fields}
 
 
@@ -174,6 +180,7 @@ def build_order_fields(user, body, data, *, customer_phone=None):
         customer_name=_text(body.get('customer'), 150) or (user.name if user else ''),
         phone=customer_phone if customer_phone is not None else (user.phone if user else ''),
         items=data['items'],
+        offer=data.get('offer', {}),
         seats=data['seats'],
         ticket_count=data['ticketCount'],
         subtotal=data['subtotal'],
@@ -197,8 +204,8 @@ class EventQuoteView(APIView):
     def post(self, request):
         body = request.data if isinstance(request.data, dict) else {}
         # The quote must not reject on amount: nothing has been priced yet.
-        body = {k: v for k, v in body.items() if k not in ('amount', 'fee')}
-        data, error = price_order_request(body)
+        body = {k: v for k, v in body.items() if k not in ('amount', 'fee', 'expectedOfferId', 'expectedDiscountAmount', 'expectedFreeTickets', 'expectedOfferIds')}
+        data, error = price_order_request(body, user=request.user)
         if error is not None:
             return error
         try:
@@ -218,7 +225,7 @@ class EventPaymentOrderView(APIView):
     def post(self, request):
         body = request.data if isinstance(request.data, dict) else {}
 
-        data, error = price_order_request(body)
+        data, error = price_order_request(body, user=request.user)
         if error is not None:
             return error
 
@@ -232,6 +239,8 @@ class EventPaymentOrderView(APIView):
         except InventoryError as inventory_error:
             return _inventory_response(inventory_error)
 
+        if data['amount'] <= 0:
+            return _message('This selection requires staff confirmation because no online payment is due.', status.HTTP_400_BAD_REQUEST, code='FREE_CHECKOUT_UNAVAILABLE')
         try:
             order_id = create_order(data['amount'], receipt=request.user.phone)
         except RazorpayError as exc:
@@ -242,12 +251,21 @@ class EventPaymentOrderView(APIView):
         # requests for the last seats are serialised and the loser sees 409.
         try:
             with transaction.atomic():
+                checked, error = price_order_request({**body, 'amount': data['amount'], 'fee': data['fee'],
+                    'expectedOfferIds': data['offer'].get('applicationIds', []), 'expectedDiscountAmount': data['discountAmount'],
+                    'expectedFreeTickets': data['freeTickets']}, lock=True, user=request.user)
+                if error is not None:
+                    return error
+                if order_breakdown(checked) != order_breakdown(data):
+                    return _message('Ticket offers changed. Review your updated total before paying.', status.HTTP_400_BAD_REQUEST, code='AMOUNT_MISMATCH')
+                data = checked
                 reserve_seats(data['event'], data['event_date'].id, data['seats'])
                 order = EventOrder.objects.create(
                     **build_order_fields(request.user, body, data),
                     status='payment_pending',      # holds the seats
                     razorpay_order_id=order_id,
                 )
+                record_allocations(order)
         except InventoryError as inventory_error:
             # The gateway order is orphaned and unpaid — harmless, it expires.
             return _inventory_response(inventory_error)
@@ -355,6 +373,7 @@ class EventPaymentVerifyView(APIView):
             return _message('Invalid payment signature.', status.HTTP_400_BAD_REQUEST)
 
         with transaction.atomic():
+            Event.objects.select_for_update().filter(pk=order.event_id).first()
             order = _locked_order(pk=order.pk)
             if order.status == 'confirmed':
                 return Response({'order': order.as_record()})   # idempotent
@@ -382,7 +401,7 @@ class EventPaymentVerifyView(APIView):
         return Response({'order': order.as_record()})
 
 
-def _still_has_room(order):
+def _still_has_room(order, *, captured_at=None):
     """True when the order's own seats are still available, ignoring itself.
 
     Called inside a transaction; locks the date so the answer cannot change
@@ -391,7 +410,10 @@ def _still_has_room(order):
     from .models import EventDate
     from .inventory import seats_remaining
 
-    if order.event_date_id is None:
+    if order.event_date_id is None or order.event_id is None:
+        return False
+    event = Event.objects.select_for_update().filter(pk=order.event_id).first()
+    if event is None:
         return False
     locked = EventDate.objects.select_for_update().filter(
         pk=order.event_date_id
@@ -399,7 +421,7 @@ def _still_has_room(order):
     if locked is None:
         return False
     remaining = seats_remaining(locked, exclude_order_id=order.pk)
-    return remaining is None or order.seats <= remaining
+    return (remaining is None or order.seats <= remaining) and held_offer_available(order, event, captured_at=captured_at)
 
 
 def _auto_refund(order, payment_id, *, paid_at=None, source=payment_record.WEBHOOK):
@@ -456,9 +478,10 @@ def handle_event_webhook(event_name, entity, gateway_moment=None):
                 return True
         paid_at, source = payment_record.webhook_time(gateway_moment)
         with transaction.atomic():
+            Event.objects.select_for_update().filter(pk=order.event_id).first()
             order = _locked_order(pk=order.pk)
             if order.status in CONFIRMABLE_STATUSES:
-                if not _still_has_room(order):
+                if not _still_has_room(order, captured_at=paid_at):
                     order.status = 'refund_pending'
                     order.razorpay_payment_id = payment_id
                     order.save(update_fields=['status', 'razorpay_payment_id'] + payment_record.stamp_payment_time(
@@ -488,6 +511,7 @@ def handle_event_webhook(event_name, entity, gateway_moment=None):
         # whose attempt failed is a failure too, so 'cancelled' is upgraded —
         # but never a row that has a captured payment against it.
         with transaction.atomic():
+            Event.objects.select_for_update().filter(pk=order.event_id).first()
             order = _locked_order(pk=order.pk)
             if order.status == 'payment_pending' or (
                 order.status == 'cancelled' and not order.razorpay_payment_id

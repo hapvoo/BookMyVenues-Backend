@@ -507,3 +507,26 @@ class Rating(models.Model):
         if self.event_order_id:
             return f'{self.stars}★ for event {self.event_id} ({self.event_order_id})'
         return f'{self.stars}★ for {self.listing_id} ({self.booking_id})'
+
+
+class OfferAllocation(models.Model):
+    """One immutable promotional allocation on a reserved booking/order.
+
+    The linked order owns the payment/hold status. This row records each
+    independently funded offer, including an authorized stack, without
+    counting gateway callbacks as additional redemptions.
+    """
+    offer_id = models.UUIDField(db_index=True)
+    booking = models.ForeignKey(Booking, null=True, blank=True, on_delete=models.CASCADE, related_name='offer_allocations')
+    event_order = models.ForeignKey('events.EventOrder', null=True, blank=True, on_delete=models.CASCADE, related_name='offer_allocations')
+    discount = models.PositiveIntegerField()
+    discounted_units = models.PositiveIntegerField()
+    free_units = models.PositiveIntegerField(default=0)
+    funding = models.CharField(max_length=10, choices=(('vendor', 'Vendor'), ('platform', 'HAPVOO')))
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(models.Q(booking__isnull=False, event_order__isnull=True) | models.Q(booking__isnull=True, event_order__isnull=False)), name='offer_allocation_one_order'),
+            models.UniqueConstraint(fields=['booking', 'offer_id'], name='booking_offer_allocation_unique'),
+            models.UniqueConstraint(fields=['event_order', 'offer_id'], name='event_offer_allocation_unique'),
+        ]

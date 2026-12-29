@@ -217,14 +217,15 @@ def payment_status(booking):
 
 def promo_top_up(booking):
     """Platform-funded discount the vendor is paid back (0 for venue offers)."""
-    return booking.discount_amount if (booking.offer or {}).get('source') == 'platform' else 0
+    from bookings.offer_rules import platform_subsidy
+    return platform_subsidy(booking.offer, booking.discount_amount)
 
 
 def offer_funding(booking):
     if not booking.discount_amount:
         return ''
     source = (booking.offer or {}).get('source')
-    return 'Platform' if source == 'platform' else 'Venue'
+    return 'Mixed' if source == 'mixed' else 'Platform' if source == 'platform' else 'Venue'
 
 
 def vendor_net(booking):
@@ -248,9 +249,14 @@ def addons_text(addons):
 
 
 def tickets_text(items):
-    return ', '.join(
-        f"{(item or {}).get('qty', 0)}× {(item or {}).get('label', '')}" for item in items or []
-    )
+    parts = []
+    for item in items or []:
+        item = item or {}
+        text = f"{item.get('qty', 0)}\u00d7 {item.get('label', '')}"
+        if item.get('freeQty'):
+            text += f" ({item['freeQty']} free)"
+        parts.append(text)
+    return ', '.join(parts)
 
 
 def hhmm(value):
@@ -264,7 +270,7 @@ def time_range(start, end):
 
 # --- event sales ---------------------------------------------------
 
-def event_sales(event_ids):
+def event_sales(event_ids, *, vendor_revenue=False):
     """Sales per event and per date, from the orders themselves.
 
     Returns {event_id: stats} with
@@ -292,10 +298,10 @@ def event_sales(event_ids):
         status='removed'
     ).values_list(
         'event_id', 'event_date_id', 'status', 'seats', 'ticket_count', 'subtotal',
-        'fee', 'amount', 'items', 'refund_amount', 'razorpay_payment_id', 'created_at',
+        'fee', 'amount', 'items', 'refund_amount', 'razorpay_payment_id', 'created_at', 'offer',
     )
     for (event_id, date_id, status, seats, tickets, subtotal, fee, amount, items,
-         refund_amount, payment_id, created_at) in orders:
+         refund_amount, payment_id, created_at, offer) in orders:
         entry = stats.setdefault(str(event_id), {
             'orders': 0, 'tickets': 0, 'revenue': 0, 'fees': 0, 'by_type': {},
             'refund_pending': [0, 0], 'refunded': [0, 0], 'cancelled_paid': [0, 0],
@@ -304,7 +310,9 @@ def event_sales(event_ids):
         if status == 'confirmed':
             entry['orders'] += 1
             entry['tickets'] += tickets or 0
-            entry['revenue'] += subtotal or 0
+            from bookings.offer_rules import platform_subsidy
+            subsidy = platform_subsidy(offer, (offer or {}).get('discount', 0)) if vendor_revenue else 0
+            entry['revenue'] += (subtotal or 0) + subsidy
             entry['fees'] += fee or 0
             for item in items or []:
                 key = str((item or {}).get('key') or '')
@@ -314,7 +322,13 @@ def event_sales(event_ids):
                     line = qty * int((item or {}).get('price') or 0)
                 slot = entry['by_type'].setdefault(key, [0, 0])
                 slot[0] += qty
-                slot[1] += int(line or 0)
+                line_subsidy = 0
+                if vendor_revenue:
+                    if 'platformDiscount' in item:
+                        line_subsidy = platform_subsidy({'platformDiscount': item['platformDiscount']}, item.get('discount', 0))
+                    elif (offer or {}).get('source') == 'platform':
+                        line_subsidy = item.get('discount', 0)
+                slot[1] += int(line or 0) + line_subsidy
         elif status == 'refund_pending':
             entry['refund_pending'][0] += 1
             entry['refund_pending'][1] += captured

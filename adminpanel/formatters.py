@@ -635,6 +635,7 @@ def event_row(event, sold_by_date=None, order_stats=None):
 
     prices = [t.price for t in event.ticket_types.all() if t.is_active]
     from events.catalog import category_for_editor
+    from events.offers import editable_offers
     return {
         'id': str(event.id),
         'slug': event.slug,
@@ -672,7 +673,9 @@ def event_row(event, sold_by_date=None, order_stats=None):
         'ordersNum': orders,
         'revenueNum': revenue,
         'fromPriceNum': min(prices) if prices else 0,
-        'ticketTypes': [t.as_record() for t in event.ticket_types.all()],
+        'ticketTypes': [{**t.as_record(), 'id': t.pk} for t in event.ticket_types.all()],
+        'offers': editable_offers(event),
+        'ticketOrder': event.ticket_order,
         'reviewNotes': event.review_notes,
         'createdAt': event.created_at.isoformat(),
         'submitted': event.created_at.strftime('%d %b %Y'),

@@ -21,6 +21,7 @@ from BookMyVenue import admin_security
 from adminpanel.homepage import PublicHomepageView
 from adminpanel.public_views import PublicBannersView, PublicConfigView
 from employees.admin_views import EmployeeListView
+from bookings.offer_management import AdminOfferView, VendorOfferView
 
 # Django admin: failed-login lockout, configurable path, can be switched off
 # (BookMyVenue/admin_security.py).
@@ -33,6 +34,10 @@ urlpatterns = [
     path('api/homepage', PublicHomepageView.as_view(), name='public-homepage'),
     # Public: live platform config (booking fee) — checkout reads this.
     path('api/config', PublicConfigView.as_view(), name='public-config'),
+    path('api/vendors/me/offer-targets', VendorOfferView.as_view(), name='vendor-offer-targets'),
+    path('api/vendors/me/offer-targets/<str:kind>/<uuid:target_id>', VendorOfferView.as_view(), name='vendor-offer-target'),
+    path('api/admin/offer-targets', AdminOfferView.as_view(), name='admin-offer-targets'),
+    path('api/admin/offer-targets/<str:kind>/<uuid:target_id>', AdminOfferView.as_view(), name='admin-offer-target'),
     # Frontend-contract routes (OTP auth, drafts, bookings, public) — /api/
     path('api/', include('accounts.urls_auth')),
     # bookings BEFORE venues: availability must win over the public

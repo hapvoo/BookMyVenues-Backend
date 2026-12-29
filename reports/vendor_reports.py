@@ -246,8 +246,8 @@ def _add_event(totals, order):
         totals['kept'] += 1
         totals['gross'] += order.amount
         totals['fees'] += order.fee
-        totals['net'] += order.subtotal
-        totals['net_platform'] += order.subtotal
+        totals['net'] += order.vendor_revenue
+        totals['net_platform'] += order.vendor_revenue
         totals['online'] += order.amount
     elif order.status == 'refund_pending':
         totals['refund_pending'] += 1

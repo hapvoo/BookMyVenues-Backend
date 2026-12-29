@@ -366,6 +366,9 @@ class Listing(models.Model):
     )
     slug = models.SlugField(max_length=220, unique=True)
     record = models.JSONField(default=dict)
+    # Null preserves the legacy detail.offers catalogue until the owner
+    # explicitly saves managed offers. A saved empty list disables it.
+    managed_offers = models.JSONField(null=True, blank=True, default=None)
 
     # Extracted from record purely for fast filtering/search:
     name = models.CharField(max_length=200, blank=True, default='')
@@ -398,7 +401,7 @@ class Listing(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     public_updated_at = models.DateTimeField(null=True, editable=False)
 
-    PUBLIC_FIELDS = {'slug', 'record', 'name', 'category', 'locality', 'pincode', 'status', 'deleted_at', 'latitude', 'longitude'}
+    PUBLIC_FIELDS = {'slug', 'record', 'managed_offers', 'name', 'category', 'locality', 'pincode', 'status', 'deleted_at', 'latitude', 'longitude'}
 
     class Meta:
         indexes = [

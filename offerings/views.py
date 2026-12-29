@@ -136,6 +136,8 @@ class OrderView(APIView):
         result, error = checkout.validate(request.data, request.user)
         if error is not None:
             return error
+        if result.amount <= 0:
+            return _message('This selection requires staff confirmation because no online payment is due.', 400)
         try:
             order_id = create_order(result.amount, receipt=request.user.phone)
         except RazorpayError as exc:
@@ -143,7 +145,15 @@ class OrderView(APIView):
 
         listing = result.listing
         with transaction.atomic():
-            Listing.objects.select_for_update().get(pk=listing.pk)
+            from venues.managed_offers import lock_listing
+            lock_listing(listing)
+            checked, error = checkout.validate(request.data, request.user)
+            if error is not None:
+                return error
+            if checked.amount != result.amount or checked.offer != result.offer or checked.lines != result.lines:
+                return Response({'message': 'Service pricing changed. Review the updated total before paying.', 'code': 'AMOUNT_MISMATCH'}, status=status.HTTP_400_BAD_REQUEST)
+            result = checked
+            listing = result.listing
             try:
                 result.recheck()
             except checkout.CheckoutError as problem:
@@ -157,11 +167,14 @@ class OrderView(APIView):
                 phone=request.user.phone, date=result.date, slots=result.slots,
                 unit_label=result.unit_label, per_slot=0, addons=result.lines,
                 fee=result.fee, amount=result.amount, method=Booking.Method.ONLINE,
+                offer=result.offer or None, discount_amount=result.discount,
                 pay_now=result.amount, at_venue=0, occasion=result.occasion[:80],
                 status='payment_pending', razorpay_order_id=order_id,
                 # The same 5-minute hold as slot bookings (bookings/holds.py).
                 hold_expires_at=new_expiry(),
             )
+            from bookings.offer_allocations import record_allocations
+            record_allocations(booking)
             result.create_detail(booking)
 
         return Response({

@@ -124,7 +124,7 @@ def parse_dates(raw, *, require=True, existing=()):
     return parsed
 
 
-def parse_ticket_types(raw, *, require=True):
+def parse_ticket_types(raw, *, require=True, event=None):
     """Any named ticket types; at least one active type must remain."""
     if raw is None:
         if require:
@@ -132,6 +132,7 @@ def parse_ticket_types(raw, *, require=True):
         return None
     if not isinstance(raw, list) or not raw:
         raise SlotError('At least one active ticket type is required.')
+    known = dict(event.ticket_types.values_list('pk', 'key')) if event is not None and not event._state.adding else {}
     seen, parsed = set(), []
     for index, entry in enumerate(raw):
         if not isinstance(entry, dict):
@@ -141,6 +142,10 @@ def parse_ticket_types(raw, *, require=True):
             raise SlotError('Each ticket type needs a key or a label.')
         if key in seen:
             raise SlotError(f'Duplicate ticket type: {key}.')
+        if entry.get('id') is not None:
+            identifier = positive_int(entry['id'], 'Ticket ID', 2**63 - 1)
+            if known.get(identifier) != key:
+                raise SlotError('Ticket ID does not belong to this event or category.')
         seen.add(key)
         admits = positive_int(entry.get('seatsPerTicket', 1), 'Admits', 20)
         if admits < 1:
@@ -325,7 +330,7 @@ def sync_dates(event, rows):
     return None
 
 
-def sync_ticket_types(event, rows):
+def sync_ticket_types(event, rows, *, preserve_order=False):
     """Replace the event's ticket types.
 
     A type that has already been sold is DEACTIVATED rather than deleted, so
@@ -333,6 +338,15 @@ def sync_ticket_types(event, rows):
     Prices are free to change — orders froze their own prices at purchase.
     """
     existing = {t.key: t for t in event.ticket_types.all()}
+    if preserve_order:
+        next_position = max((ticket.sort_order for ticket in existing.values()), default=-1) + 1
+        for row in rows:
+            ticket = existing.get(row['key'])
+            if ticket is not None:
+                row['sort_order'] = ticket.sort_order
+            else:
+                row['sort_order'] = next_position
+                next_position += 1
     wanted = {row['key']: row for row in rows}
     changed = False
 

@@ -539,10 +539,40 @@ class VendorListingPublishView(APIView):
 
         columns = _extract_listing_columns(record)
 
+        # A published catalogue is server-owned; its copy in the draft is
+        # only the editing surface. Old records still use legacy offers until
+        # explicitly edited. Unit siblings inherit the parent's catalogue.
+        managed = existing.managed_offers if existing is not None else None
+        previous_managed = managed
+        if base is None:
+            from .managed_offers import configure, editable_record_offers
+            from .subcategories import acting_admin
+            from bookings.slots import SlotError
+            incoming_detail = record.get('detail') or {}
+            incoming_offers = incoming_detail.get('offers')
+            prior_offers = previous_detail.get('offers') or []
+            admin_actor = acting_admin(request)
+            # Older clients post the legacy percent/flat coupon shape. Keep
+            # its existing replacement contract until managed configuration
+            # is explicitly introduced. It still resolves one coupon only.
+            managed_input = managed is not None or admin_actor is not None or (isinstance(incoming_offers, list) and any(isinstance(o, dict) and (o.get('type') in ('price', 'bogo', 'quantity') or any(key in o for key in ('id', 'automatic', 'percent', 'startsAt', 'redemptionLimit', 'sellingPrice'))) for o in incoming_offers))
+            if managed_input and incoming_offers is not None and incoming_offers != prior_offers:
+                candidate = existing or Listing(pk=listing_id, vendor=request.user, record=record)
+                try:
+                    configure(candidate, incoming_offers, admin=admin_actor is not None,
+                              user=admin_actor or request.user, record=record, keep_other_admin=True)
+                except SlotError as error:
+                    return _message(str(error), status.HTTP_400_BAD_REQUEST)
+                managed = candidate.managed_offers
+                record['detail'] = {**incoming_detail, 'offers': editable_record_offers(candidate)}
+            elif managed is not None:
+                record['detail'] = {**incoming_detail, 'offers': prior_offers}
+
         if existing is not None:
             for field, value in columns.items():
                 setattr(existing, field, value)
             existing.record = record
+            existing.managed_offers = managed
             existing.status = listing_status
             existing.save()
             listing = existing
@@ -552,18 +582,30 @@ class VendorListingPublishView(APIView):
                 vendor=request.user,
                 slug=_unique_slug(columns['name'], listing_id),
                 record=record,
+                managed_offers=managed,
                 status=listing_status,
                 **columns,
             )
 
         from offerings.sync import sync_listing
         sync_listing(listing)
+        if base is None and managed is not None:
+            # Return the server-issued offer IDs to the saved registration
+            # draft. Otherwise a later price/photo edit could republish the
+            # same offer as a new ID and reset its redemption cap.
+            draft = VenueDraft.objects.select_for_update().filter(pk=listing.pk, vendor=request.user).first()
+            if draft is not None:
+                vendor_offers = (listing.record.get('detail') or {}).get('offers') or []
+                saved_details = dict(draft.data.get('details') or {})
+                if saved_details.get('offers') != vendor_offers or saved_details.get('offersManagedExternally'):
+                    draft.data = {**draft.data, 'details': {**saved_details, 'offers': vendor_offers, 'offersManagedExternally': False}}
+                    draft.save(update_fields=['data', 'updated_at'])
 
         # The public detail is cached, so without this a vendor who deletes an
         # offer keeps seeing it for up to a minute and concludes the save
         # silently failed. The record IS replaced wholesale — the staleness was
         # the cache, not a merge.
-        if not previous or previous != record:
+        if not previous or previous != record or previous_managed != managed:
             from adminpanel.models import Settings
             Settings.bump_public_version()
             invalidate_listing_cache(listing)

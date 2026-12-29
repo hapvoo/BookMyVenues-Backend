@@ -12,6 +12,8 @@ import datetime
 import re
 from zoneinfo import ZoneInfo
 
+from django.utils import timezone
+
 # The product is India-only; "venue local time" = IST.
 IST = ZoneInfo('Asia/Kolkata')
 
@@ -121,9 +123,9 @@ def is_weekend(date):
 
 
 def today_ist():
-    return datetime.datetime.now(IST).date()
+    return timezone.now().astimezone(IST).date()
 
 
 def now_minutes_ist():
-    now = datetime.datetime.now(IST)
+    now = timezone.now().astimezone(IST)
     return now.hour * 60 + now.minute

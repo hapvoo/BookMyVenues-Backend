@@ -25,10 +25,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from venues.business import check_bookable
-from venues.models import Listing
+from venues.managed_offers import held_offer_available, lock_listing
 
 from . import holds, payment_record
 from .models import Booking
+from .offer_allocations import record_allocations
 from .razorpay_client import (
     RazorpayError,
     create_order,
@@ -48,9 +49,11 @@ from .views import (
 logger = logging.getLogger(__name__)
 
 
-def _conflicts_excluding_self(booking):
+def _conflicts_excluding_self(booking, *, captured_at=None):
     """True when another ACTIVE booking overlaps this one (hold may have
     expired and the slot been re-sold before payment finished)."""
+    if not held_offer_available(booking, captured_at=captured_at):
+        return True
     if booking.kind:
         # Memberships / packages / surprises: their own capacity rules.
         from offerings.availability import booking_conflicts
@@ -96,9 +99,9 @@ class PaymentOrderView(APIView):
         if error is not None:
             return error
         listing, date = data['listing'], data['date']
+        if data['pay_now'] <= 0:
+            return _message('This selection requires staff confirmation because no online payment is due.', status.HTTP_400_BAD_REQUEST)
 
-        # Create the gateway order BEFORE taking the lock (external call).
-        # An orphaned unpaid order is harmless if the overlap check fails.
         try:
             # Part payment charges only the online slice; without a split
             # this IS the full amount.
@@ -110,7 +113,19 @@ class PaymentOrderView(APIView):
 
         hold_id = str(body.get('holdId') or '').strip()
         with transaction.atomic():
-            Listing.objects.select_for_update().get(pk=listing.pk)
+            lock_listing(listing)
+            # Re-read prices and offer availability under the catalogue lock.
+            # The gateway call stays outside the database transaction; an
+            # obsolete, unpaid gateway reference is discarded without a hold.
+            checked, error = validate_booking_request(body, user=request.user)
+            if error is not None:
+                if error.data.get('code') == 'SLOT_BLOCKED':
+                    error.status_code = status.HTTP_409_CONFLICT
+                return error
+            if any(checked[field] != data[field] for field in ('amount', 'pay_now', 'discount', 'applied_offer', 'breakdown')):
+                return Response({'message': 'Booking pricing changed. Review the updated total before paying.', 'code': 'AMOUNT_MISMATCH'}, status=status.HTTP_400_BAD_REQUEST)
+            data = checked
+            listing, date = data['listing'], data['date']
             # The customer's 5-minute hold, taken at the slot step. It must be
             # theirs, still running and for exactly these slots — the payment
             # never starts a new 5 minutes.
@@ -174,6 +189,7 @@ class PaymentOrderView(APIView):
                     razorpay_order_id=order_id,
                     hold_expires_at=hold.hold_expires_at if hold is not None else holds.new_expiry(),
                 )
+            record_allocations(booking)
 
         return Response({
             'orderId': order_id,
@@ -251,7 +267,7 @@ class PaymentVerifyView(APIView):
             return _message('Invalid payment signature.', status.HTTP_400_BAD_REQUEST)
 
         with transaction.atomic():
-            Listing.objects.select_for_update().get(pk=booking.listing_id)
+            lock_listing(booking.listing)
             booking.refresh_from_db()
             if booking.status == 'confirmed':
                 return Response({'booking': booking.as_record()})  # idempotent
@@ -369,7 +385,7 @@ class RazorpayWebhookView(APIView):
             paid_at, source = payment_record.webhook_time(captured_at)
             with transaction.atomic():
                 if booking.listing_id:
-                    Listing.objects.select_for_update().get(pk=booking.listing_id)
+                    lock_listing(booking.listing)
                 booking.refresh_from_db()
                 if booking.status == 'refunded' and (
                     not payment_id or payment_id == booking.razorpay_payment_id
@@ -394,7 +410,7 @@ class RazorpayWebhookView(APIView):
                 elif booking.status in Booking.CONFIRMABLE_STATUSES:
                     # payment_pending, or 'failed' then retried successfully
                     # inside the same checkout.
-                    if booking.listing_id and _conflicts_excluding_self(booking):
+                    if booking.listing_id and _conflicts_excluding_self(booking, captured_at=paid_at):
                         # Late capture after the hold expired and the slot was
                         # re-sold — same rule as verify: queue for refund.
                         booking.status = 'refund_pending'
@@ -422,7 +438,7 @@ class RazorpayWebhookView(APIView):
             # is never overwritten by a stale failure.
             with transaction.atomic():
                 if booking.listing_id:
-                    Listing.objects.select_for_update().get(pk=booking.listing_id)
+                    lock_listing(booking.listing)
                 booking.refresh_from_db()
                 if booking.status == 'payment_pending':
                     booking.status = 'failed'

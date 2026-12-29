@@ -215,6 +215,28 @@ class EventOperationsTests(EmployeeTestBase):
         dashboard = self.staff.get('/api/employees/me').data
         self.assertEqual(dashboard['totals'], {'cashCollected': 240, 'ticketsSold': 2, 'walkInBookings': 1, 'checkIns': 4})
 
+    def test_free_promotional_cash_ticket_scans_and_counts_group_admissions(self):
+        from events.offers import configure
+        configure(self.event, {'offers': [{'type': 'bogo', 'buy': 1, 'free': 1, 'ticketKey': 'type-11'}]}, None, admin=True, user=self.admin)
+        self.event.save()
+        body = {'date': '2026-12-24', 'tickets': {'type-11': 2}, 'customer': 'Offer guest'}
+        quote = self.staff.post(self.path + '/walk-ins/quote', body, format='json')
+        self.assertEqual(quote.status_code, 200, quote.data)
+        self.assertEqual((quote.data['amount'], quote.data['freeTickets'], quote.data['seats']), (140, 1, 4))
+        sale = self.staff.post(self.path + '/walk-ins', {**body, 'amount': 140, 'requestId': str(uuid4()), 'cashConfirmed': True}, format='json')
+        self.assertEqual(sale.status_code, 201, sale.data)
+        paid, free = sale.data['tickets']
+        self.assertEqual((paid['price'], free['price']), (100, 0))
+        scan = self.staff.post(self.path + '/check-ins', {'bookingId': free['qr']}, format='json')
+        self.assertEqual(scan.status_code, 200, scan.data)
+        self.assertEqual(scan.data['admissions'], 2)
+        duplicate = self.staff.post(self.path + '/check-ins', {'bookingId': free['ticketId']}, format='json')
+        self.assertEqual(duplicate.status_code, 409, duplicate.data)
+        self.assertEqual(self.staff.get(self.path).data['inventory']['remaining'], 1)
+        pdf = self.staff.get(f"{self.path}/walk-ins/{sale.data['order']['id']}/tickets.pdf")
+        self.assertEqual(pdf.status_code, 200, pdf.data if hasattr(pdf, 'data') else '')
+        self.assertTrue(pdf.content.startswith(b'%PDF'))
+
     def test_online_holds_count_against_staff_sales(self):
         day = self.event.dates.get()
         EventOrder.objects.create(event=self.event, event_date=day, date=day.date, seats=4, ticket_count=2)

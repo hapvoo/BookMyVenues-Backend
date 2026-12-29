@@ -70,8 +70,18 @@ def tickets_for(order):
         if not isinstance(item, dict):
             continue
         qty = int(item.get('qty') or 0)
-        for _ in range(max(qty, 0)):
-            lines.append(item)
+        if 'unitPrices' in item:
+            lines.extend({**item, 'price': price, 'isFree': index in item.get('freeIndices', range(qty - int(item.get('freeQty') or 0), qty))} for index, price in enumerate(item['unitPrices']))
+            continue
+        if 'discount' not in item:
+            lines.extend([item] * max(qty, 0))
+            continue
+        free = min(qty, int(item.get('freeQty') or 0))
+        paid = qty - free
+        quotient, remainder = divmod(int(item['subtotal']), paid) if paid else (0, 0)
+        for index in range(max(qty, 0)):
+            price = quotient + (index < remainder) if index < paid else 0
+            lines.append({**item, 'price': price})
     total = len(lines)
     rows = []
     for number, item in enumerate(lines, start=1):
@@ -85,6 +95,7 @@ def tickets_for(order):
             'typeKey': str(item.get('key') or ''),
             'typeLabel': str(item.get('label') or 'Ticket'),
             'price': int(item.get('price') or 0),
+            'isFree': bool(item.get('isFree')),
             'seats': int(item.get('seatsPerTicket') or 1),
         })
     return rows

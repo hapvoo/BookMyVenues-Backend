@@ -46,6 +46,8 @@ class Checkout:
     unit_label: str = ''
     occasion: str = ''
     summary: dict = field(default_factory=dict)
+    offer: dict = field(default_factory=dict)
+    discount: int = 0
     # Re-run under the venue lock right before the booking is written.
     recheck: Callable[[], None] = lambda: None
     # Writes the kind's own row for the new booking.
@@ -153,9 +155,9 @@ def _membership(body, user):
         starts = today
     ends = add_duration(starts, plan.duration_value, plan.duration_unit)
     joining = 0 if is_returning_member(user, listing) else plan.joining_fee
-    lines = [{'name': plan.name, 'qty': 1, 'price': plan.price}]
+    lines = [{'name': plan.name, 'qty': 1, 'price': plan.price, 'key': 'membership', 'serviceKey': plan.key}]
     if joining:
-        lines.append({'name': 'Joining fee', 'qty': 1, 'price': joining})
+        lines.append({'name': 'Joining fee', 'qty': 1, 'price': joining, 'key': 'joining'})
     fee = _fee()
     amount = plan.price + joining + fee
     snapshot = plan_public(plan)
@@ -195,16 +197,16 @@ def package_price(package, adults, children, start, end):
     """(base, lines) for a package booking."""
     child_rate = package.price if package.child_price is None else package.child_price
     if package.pricing == 'per_package':
-        return package.price, [{'name': package.name, 'qty': 1, 'price': package.price}]
+        return package.price, [{'name': package.name, 'qty': 1, 'price': package.price, 'key': 'package', 'serviceKey': package.key}]
     hours = 1
     if package.pricing == 'per_hour':
         span = end - start
         if span % 60:
             raise CheckoutError('Per-hour packages need slots in whole hours.')
         hours = span // 60
-    lines = [{'name': f'{package.name} — adult{" × " + str(hours) + " hr" if hours > 1 else ""}', 'qty': adults, 'price': package.price * hours}]
+    lines = [{'name': f'{package.name} — adult{" × " + str(hours) + " hr" if hours > 1 else ""}', 'qty': adults, 'price': package.price * hours, 'key': 'adult', 'serviceKey': package.key, 'admission': True, 'hourlyMinutes': hours * 60 if package.pricing == 'per_hour' else 0}]
     if children:
-        lines.append({'name': f'{package.name} — child{" × " + str(hours) + " hr" if hours > 1 else ""}', 'qty': children, 'price': child_rate * hours})
+        lines.append({'name': f'{package.name} — child{" × " + str(hours) + " hr" if hours > 1 else ""}', 'qty': children, 'price': child_rate * hours, 'key': 'child', 'serviceKey': package.key, 'admission': True, 'hourlyMinutes': hours * 60 if package.pricing == 'per_hour' else 0})
     return sum(line['qty'] * line['price'] for line in lines), lines
 
 
@@ -339,7 +341,7 @@ def _surprise(body, user):
 
     price = surprise_price(settings, occasion)
     fee = _fee()
-    lines = [{'name': f'Big screen surprise — {occasion}', 'qty': 1, 'price': price}]
+    lines = [{'name': f'Big screen surprise — {occasion}', 'qty': 1, 'price': price, 'key': 'surprise', 'serviceKey': occasion}]
     end = min(minute + 15, 24 * 60)
     slot_text = f'{availability.clock(minute)} – {availability.clock(end)}'
 
@@ -380,6 +382,30 @@ def validate(body, user):
         if builder is None:
             raise CheckoutError('kind must be fitness, resort or surprise.')
         checkout = builder(body, user)
+        from venues.managed_offers import apply as apply_offers
+        from bookings.slots import SlotError
+        selection = [{**line, 'subtotal': line['price'] * line['qty']} for line in checkout.lines]
+        try:
+            result = apply_offers(checkout.listing, selection, body.get('offer'), user)
+        except SlotError as error:
+            raise CheckoutError(str(error), code=error.code or 'INVALID_OFFER') from error
+        if result is not None:
+            snapshot, allocations = result
+            if snapshot:
+                checkout.offer = snapshot
+                checkout.discount = snapshot['discount']
+                checkout.amount -= checkout.discount
+                for line in checkout.lines:
+                    if line['key'] in allocations:
+                        allocation = allocations[line['key']]
+                        free = len(allocation['freeIndices'])
+                        line.update(originalSubtotal=line['price'] * line['qty'], discount=allocation['discount'],
+                                    freeQty=free, paidQty=line['qty'] - free, unitPrices=allocation['unitPrices'],
+                                    freeIndices=allocation['freeIndices'], platformDiscount=allocation['platformDiscount'],
+                                    subtotal=sum(allocation['unitPrices']))
+        checkout.lines = [{key: value for key, value in line.items() if key not in ('key', 'serviceKey', 'admission', 'hourlyMinutes')} for line in checkout.lines]
+        if ('expectedOfferId' in body and body['expectedOfferId'] != checkout.offer.get('id')) or ('expectedDiscountAmount' in body and body['expectedDiscountAmount'] != checkout.discount) or ('expectedOfferIds' in body and body['expectedOfferIds'] != checkout.offer.get('applicationIds', [])):
+            raise CheckoutError('Offer changed. Review your updated total.', code='OFFER_MISMATCH')
         client_amount = body.get('amount')
         if client_amount not in (None, '') and str(client_amount).strip() != str(checkout.amount):
             return None, Response(
@@ -403,5 +429,8 @@ def quote_payload(checkout):
         'lines': checkout.lines,
         'fee': checkout.fee,
         'amount': checkout.amount,
+        'offer': checkout.offer or None,
+        'discountAmount': checkout.discount,
+        'originalSubtotal': checkout.amount - checkout.fee + checkout.discount,
         **checkout.summary,
     }

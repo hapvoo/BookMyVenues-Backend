@@ -37,6 +37,7 @@ from venues.subcategories import SubCategoryError
 
 from .catalog import save_category_selection
 from .models import Event, EventOrder
+from .offers import configure
 from .writes import (
     apply_admin_convenience_fee,
     apply_core_fields,
@@ -202,6 +203,7 @@ class AdminEventsView(_AdminEventView):
             apply_admin_convenience_fee(event, body)
             dates = parse_dates(body.get('dates'))
             ticket_types = parse_ticket_types(body.get('ticketTypes'))
+            configure(event, body, ticket_types, admin=True, user=request.user)
         except SlotError as error:
             return detail(str(error), status.HTTP_400_BAD_REQUEST)
 
@@ -283,9 +285,10 @@ class AdminEventDetailView(_AdminEventView):
                 if 'dates' in body else None
             )
             ticket_types = (
-                parse_ticket_types(body.get('ticketTypes'), require=False)
+                parse_ticket_types(body.get('ticketTypes'), require=False, event=event)
                 if 'ticketTypes' in body else None
             )
+            configure(event, body, ticket_types, admin=True, user=request.user)
         except SlotError as error:
             return detail(str(error), status.HTTP_400_BAD_REQUEST)
 

@@ -68,10 +68,8 @@ def booking_net(row):
     """What the VENDOR earns from one booking: amount + platform-promo
     top-up − the booking's frozen fee. One formula for every channel (see
     _all_time_earnings). `row` is a values() dict or anything dict-like."""
-    promo = (
-        row['discount_amount']
-        if (row['offer'] or {}).get('source') == 'platform' else 0
-    )
+    from .offer_rules import platform_subsidy
+    promo = platform_subsidy(row['offer'], row['discount_amount'])
     return max(0, row['amount'] + promo - row['fee'])
 
 
@@ -178,11 +176,11 @@ class VendorDashboardView(APIView):
             row['net'] = booking_net(row)
             rows.append(row)
         rows.extend(
-            {'date': order.date, 'net': order.subtotal, 'walk_in': False, 'method': Booking.Method.ONLINE, 'slots': []}
+            {'date': order.date, 'net': order.vendor_revenue, 'walk_in': False, 'method': Booking.Method.ONLINE, 'slots': []}
             for order in paid_orders if order.date >= history_start
         )
         total = _all_time_earnings(bookings)
-        ticket_revenue = sum(order.subtotal for order in paid_orders)
+        ticket_revenue = sum(order.vendor_revenue for order in paid_orders)
         total['value'] += ticket_revenue
         total['online'] += ticket_revenue
         total['count'] += len(paid_orders)
@@ -387,7 +385,7 @@ class WalkInBookingView(APIView):
         from venues.business import slot_charge
         base = slot_charge(listing, date, intervals, per_slot)
         try:
-            discount, applied_offer = _apply_offer(listing, base, body.get('offer'))
+            discount, applied_offer = _apply_offer(listing, base, body.get('offer'), automatic=False)
         except SlotError as error:
             return _message(str(error), status.HTTP_400_BAD_REQUEST)
         amount = max(0, base - discount)
@@ -395,7 +393,15 @@ class WalkInBookingView(APIView):
             return _amount_mismatch(amount)
 
         with transaction.atomic():
-            Listing.objects.select_for_update().get(pk=listing.pk)
+            from venues.managed_offers import lock_listing
+            listing = lock_listing(listing)
+            try:
+                discount, applied_offer = _apply_offer(listing, base, body.get('offer'), automatic=False)
+            except SlotError as error:
+                return _message(str(error), status.HTTP_400_BAD_REQUEST)
+            amount = max(0, base - discount)
+            if client_amount != amount:
+                return _amount_mismatch(amount)
 
             if overlaps(intervals, _booked_intervals(listing, date, sport, unit)):
                 return _message(
@@ -440,5 +446,8 @@ class WalkInBookingView(APIView):
                 method=Booking.Method.WALK_IN,
                 walk_in=True,
             )
+
+            from .offer_allocations import record_allocations
+            record_allocations(booking)
 
         return Response({'booking': booking.as_record()}, status=status.HTTP_201_CREATED)

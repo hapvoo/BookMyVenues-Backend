@@ -19,6 +19,7 @@ import datetime
 
 from bookings.models import Booking
 from bookings.slots import today_ist
+from bookings.offer_rules import platform_subsidy
 
 from .models import Payout
 
@@ -66,11 +67,7 @@ def generate_payouts():
         # PLATFORM promos are our marketing: the vendor is paid as if no
         # discount existed (the platform funds it). Venue offers are
         # vendor-funded — no top-up.
-        promo_topup = (
-            booking.discount_amount
-            if (booking.offer or {}).get('source') == 'platform'
-            else 0
-        )
+        promo_topup = platform_subsidy(booking.offer, booking.discount_amount)
         if booking.method == Booking.Method.VENUE:
             # Legacy pay-at-venue (retired): vendor collected the DISCOUNTED
             # cash; we top up the platform promo and claw back our fee.

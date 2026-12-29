@@ -455,6 +455,15 @@ def apply_edit(listing, body, admin=None):
             )
         before = dict(listing.record or {})
         record = _merged_record(before, incoming)
+        incoming_offers = (incoming.get('detail') or {}).get('offers')
+        if incoming_offers is not None and incoming_offers != ((before.get('detail') or {}).get('offers') or []):
+            from venues.managed_offers import configure, editable_record_offers
+            from bookings.slots import SlotError
+            try:
+                configure(listing, incoming_offers, admin=True, user=admin, record=record, keep_other_admin=True)
+            except SlotError as error:
+                raise EditError(str(error)) from error
+            record['detail']['offers'] = editable_record_offers(listing)
         if 'location' in sections and 'mapPin' not in (incoming.get('detail') or {}):
             # The form cleared the coordinates — the merge must not keep the
             # stored pin alive (the record mapper omits mapPin when empty).
@@ -503,6 +512,9 @@ def apply_edit(listing, body, admin=None):
             for key, value in sections.items():
                 merged = {**(data.get(key) or {}), **value}
                 if key == 'details':
+                    if listing.managed_offers is not None:
+                        merged['offers'] = (record.get('detail') or {}).get('offers') or []
+                        merged['offersManagedExternally'] = False
                     for owned in SERVER_OWNED_DETAILS_KEYS:
                         if owned in (data.get(key) or {}):
                             merged[owned] = data[key][owned]

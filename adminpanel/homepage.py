@@ -64,7 +64,7 @@ from urllib.parse import urlparse
 
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Count, Max
+from django.db.models import Count, Max, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -402,7 +402,7 @@ def redemption_counts():
     from bookings.models import Booking
 
     rows = (
-        Booking.objects.filter(offer__source='platform', status__in=REDEMPTION_STATUSES)
+        Booking.objects.filter(offer__source='platform', status__in=REDEMPTION_STATUSES).filter(Q(offer__scope__isnull=True) | ~Q(offer__scope='listing'))
         .values('offer__code').annotate(n=Count('id'))
     )
     return {

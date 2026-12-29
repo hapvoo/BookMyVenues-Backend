@@ -4,6 +4,7 @@ The customer's own event tickets (User JWT).
 Owner-scoped exactly like bookings: every query filters user=request.user, so
 somebody else's order id simply 404s and can never be read.
 """
+from django.db import transaction
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -13,7 +14,7 @@ from bookings.contact import order_contact
 
 from bookings.slots import now_minutes_ist, today_ist
 
-from .models import EventOrder
+from .models import Event, EventOrder
 
 MAX_LIMIT = 50
 DEFAULT_LIMIT = 20
@@ -133,10 +134,14 @@ class CancelEventOrderView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def delete(self, request, order_id):
         order = EventOrder.objects.filter(pk=order_id, user=request.user).first()
         if order is None:
             return _message('Order not found.', status.HTTP_404_NOT_FOUND)
+        if order.event_id:
+            Event.objects.select_for_update().filter(pk=order.event_id).first()
+        order = EventOrder.objects.select_for_update().get(pk=order.pk)
 
         if order.status in ('cancelled', 'failed'):
             # Already released. A FAILED attempt stays 'failed' — dismissing

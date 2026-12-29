@@ -14,6 +14,8 @@ from bookings.views import _booking_fee
 
 from .inventory import MAX_TICKETS_PER_ORDER
 from .models import TicketType
+from .offers import apply, ordered_types
+from bookings.slots import SlotError
 
 
 class PricingError(ValueError):
@@ -71,7 +73,7 @@ def parse_ticket_request(event, raw_tickets):
     return wanted
 
 
-def quote(event, raw_tickets):
+def quote(event, raw_tickets, coupon='', user=None):
     """Price a ticket selection.
 
     Returns frozen line items, admissions and per-person fees. Raises
@@ -92,7 +94,7 @@ def quote(event, raw_tickets):
         )
 
     items, subtotal, seats, ticket_count = [], 0, 0, 0
-    for ticket_type in sorted(types.values(), key=lambda t: (t.sort_order, t.id)):
+    for ticket_type in ordered_types(event, types.values()):
         count = wanted.get(ticket_type.key, 0)
         if not count:
             continue
@@ -123,10 +125,21 @@ def quote(event, raw_tickets):
             code='MAX_TICKETS',
         )
 
+    try:
+        offer = apply(event, items, coupon, user)
+    except SlotError as error:
+        raise PricingError(str(error), code='INVALID_OFFER') from error
+    discount = offer.get('discount', 0)
+    subtotal -= discount
     fee_per_person = event.convenience_fee if event.convenience_fee is not None else _booking_fee()
     fee = seats * fee_per_person
     return {
         'items': items,
+        'offer': offer,
+        'discountAmount': discount,
+        'originalSubtotal': subtotal + discount,
+        'freeTickets': sum(item.get('freeQty', 0) for item in items),
+        'paidTickets': ticket_count - sum(item.get('freeQty', 0) for item in items),
         'ticketCount': ticket_count,
         'seats': seats,
         'subtotal': subtotal,

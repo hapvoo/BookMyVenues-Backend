@@ -9,6 +9,7 @@ Error shape everywhere: {"message": "..."}.
 """
 import datetime
 import re
+import uuid
 from collections import defaultdict
 
 from django.db import transaction
@@ -600,7 +601,8 @@ def _apply_platform_offer(base, offer_request, user=None):
     offer_type = str(matched.get('type') or '').strip().lower()
     value = _to_int(matched.get('value') or 0, 'promo value')
     if offer_type == 'percent':
-        discount = round(base * value / 100)
+        from .offer_rules import percentage
+        discount = percentage(base, value)
         cap = _to_int(matched.get('maxDiscount') or 0, 'maxDiscount')
         if cap > 0:
             discount = min(discount, cap)
@@ -701,11 +703,12 @@ def _platform_redemptions(user, code):
         1 for stored in rows
         if isinstance(stored, dict)
         and str(stored.get('source') or '') == 'platform'
+        and stored.get('scope') != 'listing'
         and str(stored.get('code') or '').strip().upper() == code
     )
 
 
-def _apply_offer(listing, base, offer_request, user=None):
+def _apply_offer(listing, base, offer_request, user=None, *, items=None, exclude=None, automatic=True):
     """
     Validate the requested coupon and return (discount, applied_offer) —
     discount in ₹, applied_offer a {code,title,type,value,source} dict (or
@@ -715,16 +718,22 @@ def _apply_offer(listing, base, offer_request, user=None):
     `base` = slots + add-ons (NEVER the fee). Raises SlotError (-> 400) when the
     offer is unknown / expired / below its minimum spend.
     """
-    if not offer_request or not isinstance(offer_request, dict):
-        return 0, None
-
-    if str(offer_request.get('source') or '').strip().lower() == 'platform':
+    if isinstance(offer_request, dict) and str(offer_request.get('source') or '').strip().lower() == 'platform':
         return _apply_platform_offer(base, offer_request, user)
 
+    from venues.managed_offers import apply
+    lines = items if items is not None else [{'key': 'booking', 'qty': 1, 'price': base, 'subtotal': base}]
+    managed = apply(listing, lines, offer_request, user, exclude=exclude, automatic=automatic)
+    if managed is not None:
+        snapshot, allocations = managed
+        return snapshot.get('discount', 0), snapshot or None
+
+    if not offer_request or not isinstance(offer_request, dict):
+        return 0, None
     code = str(offer_request.get('code') or '').strip().upper()
     catalog = (listing.record.get('detail') or {}).get('offers') or []
     matched = next(
-        (o for o in catalog if str(o.get('code') or '').strip().upper() == code),
+        (o for o in catalog if isinstance(o, dict) and o.get('enabled', True) is not False and str(o.get('code') or '').strip().upper() == code),
         None,
     )
     if matched is None:
@@ -750,7 +759,8 @@ def _apply_offer(listing, base, offer_request, user=None):
     offer_type = str(matched.get('type') or '').strip().lower()
     value = _to_int(matched.get('value') or 0, 'offer value')
     if offer_type == 'percent':
-        discount = round(base * value / 100)  # banker's rounding, matches frontend
+        from .offer_rules import percentage
+        discount = percentage(base, value)
         cap = matched.get('maxDiscount')
         if str(cap or '').strip():
             discount = min(discount, _to_int(cap, 'maxDiscount'))
@@ -785,7 +795,7 @@ def _apply_offer(listing, base, offer_request, user=None):
 
 def compute_amount(listing, intervals, requested_addons, rate=None,
                    offer_request=None, weekend=False, user=None, date=None,
-                   breakdown=None):
+                   breakdown=None, offer_hold_id=None, apply_automatic=True):
     """
     Server-side total:
         base     = round(rate x minutes / 60) + sum(addon.price x qty)
@@ -872,7 +882,17 @@ def compute_amount(listing, intervals, requested_addons, rate=None,
                 )
     base = slot_base + addon_total
 
-    discount, applied_offer = _apply_offer(listing, base, offer_request, user)
+    offer_lines = []
+    if slot_base:
+        offer_lines.append({'key': 'hourly', 'serviceKey': 'hourly', 'qty': 1, 'price': slot_base,
+                            'subtotal': slot_base, 'hourlyMinutes': booked_minutes})
+    if addon_total:
+        offer_lines.append({'key': 'addons', 'qty': 1, 'price': addon_total, 'subtotal': addon_total})
+    if apply_automatic or offer_request:
+        discount, applied_offer = _apply_offer(listing, base, offer_request, user, items=offer_lines,
+                                               exclude=offer_hold_id, automatic=apply_automatic)
+    else:
+        discount, applied_offer = 0, None
     fee = _booking_fee()
     amount = max(0, base - discount) + fee
     if breakdown is not None:
@@ -885,6 +905,7 @@ def compute_amount(listing, intervals, requested_addons, rate=None,
             'addonsTotal': addon_total,
             'subtotal': base,
             'discount': discount,
+            'offer': applied_offer,
             'fee': fee,
             'amount': amount,
             'isWeekend': bool(weekend),
@@ -1140,9 +1161,11 @@ def validate_booking_request(body, user=None, hold_only=False, quote=False):
     listing = None
     venue_id = body.get('venueId') or body.get('listingId')
     if venue_id:
-        listing = Listing.objects.filter(
-            pk=str(venue_id), status=Listing.Status.LIVE
-        ).first()
+        try:
+            reference = uuid.UUID(str(venue_id))
+        except (ValueError, TypeError, AttributeError):
+            return None, _message('Venue not found.', status.HTTP_404_NOT_FOUND)
+        listing = Listing.objects.filter(pk=reference, status=Listing.Status.LIVE).first()
     elif body.get('venueName'):
         matches = list(Listing.objects.filter(
             name=str(body['venueName']), status=Listing.Status.LIVE
@@ -1168,11 +1191,16 @@ def validate_booking_request(body, user=None, hold_only=False, quote=False):
         weekend = is_weekend(date)
         rate = _unit_rate(listing, sport, unit, weekend)  # None -> base rate
         breakdown = {}
+        offer_hold_id = None
+        raw_hold = str(body.get('holdId') or '').strip()
+        if raw_hold and user is not None:
+            from .holds import live_hold_q
+            offer_hold_id = Booking.objects.filter(live_hold_q(), pk=raw_hold, user=user, listing=listing).values_list('pk', flat=True).first()
         (amount, addons, applied_offer, discount, fee,
          extra_hours, has_package) = compute_amount(
             listing, intervals, body.get('addons'), rate=rate,
             offer_request=None if hold_only else body.get('offer'), weekend=weekend, user=user,
-            date=date, breakdown=breakdown,
+            date=date, breakdown=breakdown, offer_hold_id=offer_hold_id, apply_automatic=not hold_only,
         )
         # A package's slots already cover its extra hours; an hourly booking's
         # do not, so the reservation has to grow to match the bill.
@@ -1229,6 +1257,9 @@ def validate_booking_request(body, user=None, hold_only=False, quote=False):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+    if not (hold_only or quote) and any(field in body and body[field] != value for field, value in {'expectedOfferId': (applied_offer or {}).get('id'), 'expectedOfferIds': (applied_offer or {}).get('applicationIds', [])}.items()):
+        return None, Response({'message': 'Offer changed. Review your updated total.', 'code': 'OFFER_MISMATCH'}, status=status.HTTP_400_BAD_REQUEST)
 
     # SECURITY: the client's amount is only ACCEPTED, never trusted.
     if client_amount != amount:

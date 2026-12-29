@@ -111,7 +111,9 @@ def _summary(listing, ratings=None):
     # The card's offer strip (QA audit 2026-10-30: the homepage fetched each
     # venue's full record just for these). Only what a card shows.
     detail = (listing.record or {}).get('detail')
-    raw_offers = detail.get('offers') if isinstance(detail, dict) else None
+    from .managed_offers import active_public
+    managed_offers = active_public(listing)
+    raw_offers = managed_offers if managed_offers is not None else (detail.get('offers') if isinstance(detail, dict) else None)
     summary['offers'] = [
         offer for offer in (raw_offers if isinstance(raw_offers, list) else [])
         if isinstance(offer, dict) and offer.get('enabled', True) is not False
@@ -333,7 +335,7 @@ class PublicVenueDetailView(APIView):
             return _message('Venue not found.', status.HTTP_404_NOT_FOUND)
 
         record = venue_record(listing)
-        if id_or_slug in (str(listing.pk), listing.slug):
+        if id_or_slug in (str(listing.pk), listing.slug) and not record['detail'].get('managedOfferCatalogue'):
             cache.set(cache_key, (version, record), CACHE_SECONDS)
         response = Response(record)
         patch_cache_control(response, no_cache=True)
@@ -388,6 +390,11 @@ def venue_record(listing):
     # Copy before writing: `detail` is still the dict loaded from the row.
     detail = dict(record.get('detail') or {})
     detail['partPayment'] = part
+    from .managed_offers import active_public
+    managed_offers = active_public(listing)
+    if managed_offers is not None:
+        detail['offers'] = managed_offers
+        detail['managedOfferCatalogue'] = True
     # The owner's phone is released only to a customer whose booking is
     # PAID (bookings/contact.py, in their booking history) — never on this
     # public, unauthenticated page. The customer site never displayed it.
