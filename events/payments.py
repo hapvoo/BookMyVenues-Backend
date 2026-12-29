@@ -15,6 +15,7 @@ Nothing here can confirm tickets without the gateway, and no amount is ever
 taken from the request body.
 """
 import logging
+from decimal import Decimal, InvalidOperation
 
 from django.conf import settings as django_settings
 from django.db import transaction
@@ -106,7 +107,7 @@ def price_order_request(body, *, lock=False, user=None):
         if client_value in (None, ''):
             continue
         try:
-            if int(str(client_value)) != priced[field]:
+            if Decimal(str(client_value)) != priced[field]:
                 return None, Response(
                     {
                         'message': 'Ticket pricing changed. Review the updated total before paying.',
@@ -115,7 +116,7 @@ def price_order_request(body, *, lock=False, user=None):
                     },
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, InvalidOperation):
             return None, _message(
                 f'{field} must be a number.', status.HTTP_400_BAD_REQUEST
             )
@@ -273,7 +274,7 @@ class EventPaymentOrderView(APIView):
         return Response({
             'orderId': order_id,
             'keyId': django_settings.RAZORPAY_KEY_ID,
-            'amount': data['amount'] * 100,   # paise, as the widget expects
+            'amount': int(data['amount'] * 100),   # whole paise, as the widget expects
             'currency': 'INR',
             'eventOrderId': order.id,
             'breakdown': order_breakdown(data),

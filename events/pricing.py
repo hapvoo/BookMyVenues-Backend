@@ -10,6 +10,8 @@ The quote is computed once here and reused by the order endpoint, so the
 figure the customer is shown and the figure Razorpay charges are the same
 number from the same code path.
 """
+from decimal import Decimal, ROUND_HALF_UP
+
 from bookings.views import _booking_fee
 
 from .inventory import MAX_TICKETS_PER_ORDER
@@ -76,7 +78,7 @@ def parse_ticket_request(event, raw_tickets):
 def quote(event, raw_tickets, coupon='', user=None):
     """Price a ticket selection.
 
-    Returns frozen line items, admissions and per-person fees. Raises
+    Returns frozen line items, admissions and the calculated fee. Raises
     PricingError for anything the customer may not buy.
     """
     wanted = parse_ticket_request(event, raw_tickets)
@@ -131,8 +133,13 @@ def quote(event, raw_tickets, coupon='', user=None):
         raise PricingError(str(error), code='INVALID_OFFER') from error
     discount = offer.get('discount', 0)
     subtotal -= discount
-    fee_per_person = event.convenience_fee if event.convenience_fee is not None else _booking_fee()
-    fee = seats * fee_per_person
+    fee_per_person = None
+    if event.convenience_fee_percent is not None:
+        fee = (Decimal(subtotal) * Decimal(event.convenience_fee_percent) / 100).quantize(
+            Decimal('0.01'), rounding=ROUND_HALF_UP)
+    else:
+        fee_per_person = event.convenience_fee if event.convenience_fee is not None else _booking_fee()
+        fee = seats * fee_per_person
     return {
         'items': items,
         'offer': offer,

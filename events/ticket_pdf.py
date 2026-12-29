@@ -38,7 +38,7 @@ class TicketUnavailable(Exception):
 
 
 def _rupees(value):
-    return f'Rs. {int(value or 0):,}'   # the built-in fonts have no ₹ glyph
+    return f'Rs. {value or 0:,.2f}'   # the built-in fonts have no ₹ glyph
 
 
 def _when(order):

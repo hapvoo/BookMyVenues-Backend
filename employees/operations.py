@@ -143,7 +143,7 @@ class WalkInFields(serializers.Serializer):
 
 class WalkInSaleFields(WalkInFields):
     requestId = serializers.UUIDField()
-    amount = serializers.IntegerField(min_value=0)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0)
     cashConfirmed = serializers.BooleanField()
 
 

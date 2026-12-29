@@ -9,8 +9,7 @@ overlap check to sometimes not apply, which is exactly the kind of change
 that breaks venue bookings. So events get their own tables and their own
 endpoints, and venue booking logic is untouched.
 
-Money is whole rupees (PositiveIntegerField) throughout — the same convention
-Booking.amount uses, so the Razorpay paise conversion is identical.
+Ticket prices and discounts are whole rupees. Order fees and totals support paise.
 """
 import uuid
 
@@ -158,6 +157,8 @@ class Event(models.Model):
     # Super-admin override, in rupees per admitted person. NULL inherits the
     # global fee; zero deliberately waives it. Orders freeze their own fee.
     convenience_fee = models.PositiveIntegerField(null=True, blank=True)
+    # NULL preserves the legacy fixed fee until an admin sets a percentage.
+    convenience_fee_percent = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     offers = models.JSONField(default=list, blank=True)
     ticket_order = models.CharField(max_length=12, default='custom', choices=(
         ('custom', 'Custom'), ('price_asc', 'Price low to high'), ('price_desc', 'Price high to low'),
@@ -458,8 +459,8 @@ class EventOrder(models.Model):
     ticket_count = models.PositiveIntegerField(default=0)
 
     subtotal = models.PositiveIntegerField(default=0)   # before the fee
-    fee = models.PositiveIntegerField(default=0)        # frozen platform fee
-    amount = models.PositiveIntegerField(default=0)     # subtotal + fee
+    fee = models.DecimalField(max_digits=12, decimal_places=2, default=0)  # frozen platform fee
+    amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)  # subtotal + fee
 
     status = models.CharField(max_length=20, default='payment_pending')
 
@@ -467,7 +468,7 @@ class EventOrder(models.Model):
     razorpay_payment_id = models.CharField(max_length=64, blank=True, default='')
     refund_id = models.CharField(max_length=64, blank=True, default='')
     refund_reason = models.CharField(max_length=200, blank=True, default='')
-    refund_amount = models.PositiveIntegerField(null=True, blank=True)
+    refund_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
 
     confirmation_sent_at = models.DateTimeField(null=True, blank=True)
     # Whole-order entry marker. Employee scans also record individual tickets.

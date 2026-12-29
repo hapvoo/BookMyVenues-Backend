@@ -15,6 +15,7 @@ the real reason instead of "invalid input".
 """
 import datetime
 import uuid
+from decimal import Decimal, InvalidOperation
 
 from django.utils.text import slugify
 
@@ -62,6 +63,18 @@ def positive_int(value, field, maximum):
 
 def apply_admin_convenience_fee(event, body):
     """Called only by authenticated super-admin writes, never vendor writes."""
+    if 'convenienceFeePercent' in body:
+        raw = body['convenienceFeePercent']
+        if raw is None or raw == '':
+            event.convenience_fee_percent = None
+        else:
+            try:
+                percent = Decimal(str(raw))
+                if not percent.is_finite() or not 0 <= percent <= 100 or percent != percent.quantize(Decimal('0.01')):
+                    raise InvalidOperation
+            except (InvalidOperation, ValueError, TypeError):
+                raise SlotError('Enter a percentage from 0 to 100 with at most two decimal places.')
+            event.convenience_fee_percent = percent
     if 'convenienceFee' in body:
         raw = body['convenienceFee']
         event.convenience_fee = (

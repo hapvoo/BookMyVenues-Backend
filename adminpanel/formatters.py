@@ -653,6 +653,7 @@ def event_row(event, sold_by_date=None, order_stats=None):
         'vendorPhone': event.vendor.phone if event.vendor_id else '',
         'managedBy': 'vendor' if event.vendor_id else 'admin',
         'convenienceFee': event.convenience_fee,
+        'convenienceFeePercent': (str(event.convenience_fee_percent) if event.convenience_fee_percent is not None else None),
         'poster': event.poster_url,
         'location': event.location,
         'city': event.city,

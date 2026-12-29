@@ -72,7 +72,7 @@ logger = logging.getLogger(__name__)
 # Keys a vendor may never set — status / promotion / review are the admin's,
 # the organiser is the vendor's own account, and ownership comes from the token.
 ADMIN_ONLY_KEYS = (
-    'convenienceFee', 'convenience_fee', 'feePerPerson',
+    'convenienceFee', 'convenience_fee', 'feePerPerson', 'convenienceFeePercent', 'convenience_fee_percent',
     'status', 'publish', 'featured', 'reviewNotes', 'organizerName', 'organizerPhone',
     'vendor', 'vendorId', 'createdBy', 'created_by', 'id', 'slug',
 )
@@ -283,7 +283,7 @@ class VendorEventsView(APIView):
     def post(self, request):
         body = _vendor_body(request)
         # Owner = the token's account. Never the body's.
-        event = Event(vendor=request.user, created_by=request.user)
+        event = Event(vendor=request.user, created_by=request.user, convenience_fee_percent=0)
         try:
             _check_image_urls(body)
             apply_core_fields(event, body, creating=True, listing_owner=request.user)

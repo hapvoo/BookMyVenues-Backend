@@ -24,6 +24,7 @@ whole export.
 import datetime
 import io
 import re
+from decimal import Decimal
 
 from bookings.slots import IST
 
@@ -138,6 +139,8 @@ def build(sheets):
                     bold = value.bold
                     value = value.value
                 value = excel_value(value)
+                if number_format == MONEY and isinstance(value, Decimal) and value != value.to_integral_value():
+                    number_format = MONEY + '.00'
                 text = isinstance(value, str)
                 if bold or text or (number_format and value is not None):
                     cell = WriteOnlyCell(ws, value=value)

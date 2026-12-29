@@ -8,7 +8,7 @@ from django.test import SimpleTestCase, override_settings
 from events.models import EventOrder
 from events.tests import make_event
 from .models import Booking
-from .razorpay_client import RazorpayError, create_order, verify_payment_signature
+from .razorpay_client import RazorpayError, create_order, refund_payment, verify_payment_signature
 from .tests import BookingTestBase, TOMORROW
 
 
@@ -17,6 +17,14 @@ KEYS = dict(RAZORPAY_KEY_ID='rzp_test_checkout', RAZORPAY_KEY_SECRET='fixture_se
 
 @override_settings(**KEYS)
 class RazorpayOrderClientTests(SimpleTestCase):
+    def test_refund_preserves_fractional_rupees(self):
+        existing = Mock(status_code=200, json=Mock(return_value={'items': []}))
+        refunded = Mock(status_code=200, json=Mock(return_value={'id': 'refund_fixture'}))
+        with patch('bookings.razorpay_client.requests.get', return_value=existing), \
+                patch('bookings.razorpay_client.requests.post', return_value=refunded) as post:
+            self.assertEqual(refund_payment('pay_fixture', Decimal('105.11')), 'refund_fixture')
+            self.assertEqual(post.call_args.kwargs['json'], {'amount': 10511})
+
     def test_order_uses_backend_credentials_and_integer_paise(self):
         response = Mock(status_code=200)
         response.json.return_value = {'id': 'order_fixture'}

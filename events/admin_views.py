@@ -196,7 +196,7 @@ class AdminEventsView(_AdminEventView):
     def post(self, request):
         body = self._body(request)
         # vendor is left NULL: an admin-created event belongs to the platform.
-        event = Event(created_by=request.user)
+        event = Event(created_by=request.user, convenience_fee_percent=None if 'convenienceFee' in body else 0)
 
         try:
             apply_core_fields(event, body, creating=True)
@@ -274,6 +274,7 @@ class AdminEventDetailView(_AdminEventView):
         previous_status = event.status
         previous_address = event.full_address
         previous_fee = event.convenience_fee
+        previous_percent = event.convenience_fee_percent
         was_featured = event.featured
 
         try:
@@ -363,6 +364,10 @@ class AdminEventDetailView(_AdminEventView):
                         return error
 
         event.refresh_from_db()
+        if event.convenience_fee_percent != previous_percent:
+            before = 'legacy fixed fee' if previous_percent is None else f'{previous_percent:.2f}%'
+            after = 'legacy fixed fee' if event.convenience_fee_percent is None else f'{event.convenience_fee_percent:.2f}%'
+            _audit(request, 'Updated event convenience fee', event, change=f'{before} → {after}')
         if event.convenience_fee != previous_fee:
             before = 'global fallback' if previous_fee is None else f'₹{previous_fee}'
             after = 'global fallback' if event.convenience_fee is None else f'₹{event.convenience_fee}'

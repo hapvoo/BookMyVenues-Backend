@@ -116,7 +116,10 @@ def refund_payment(payment_id, amount_rupees=None):
 
     payload = {}
     if amount_rupees:
-        payload['amount'] = int(amount_rupees) * 100
+        amount = Decimal(str(amount_rupees)) * 100
+        if not amount.is_finite() or amount <= 0 or amount != amount.to_integral_value():
+            raise RazorpayError('Refund amount must be positive, in whole paise.')
+        payload['amount'] = int(amount)
     try:
         response = requests.post(
             f'{BASE}/payments/{payment_id}/refund',
