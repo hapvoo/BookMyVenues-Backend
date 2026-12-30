@@ -354,6 +354,7 @@ class TicketType(models.Model):
     event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name='ticket_types')
     key = models.SlugField(max_length=40)          # 'adult', 'vip', 'couple'…
     label = models.CharField(max_length=80)        # 'Adult', 'VIP', 'Couple'
+    description = models.TextField(max_length=3000, blank=True, default='')
     price = models.PositiveIntegerField()          # ₹, whole rupees
     # How many of the date's capacity units ONE ticket of this type consumes.
     # 1 for adult/child; a Couple ticket admitting two people is 2, so capacity
@@ -376,6 +377,7 @@ class TicketType(models.Model):
         return {
             'key': self.key,
             'label': self.label,
+            'description': self.description,
             'price': self.price,
             'seatsPerTicket': self.seats_per_ticket,
             'maxPerOrder': self.max_per_order or None,

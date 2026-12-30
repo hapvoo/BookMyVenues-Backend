@@ -570,6 +570,16 @@ class AdminEventManagementTests(EventTestCase):
         self.assertEqual(response.data['event']['name'], 'Admin Dandiya Night')
         self.assertEqual(len(response.data['event']['dates']), 1)
 
+    def test_admin_creates_ticket_with_description_and_amount_offer(self):
+        description = 'VIP entry\n• Ages 18+\n• Includes refreshments'
+        response = self.create(ticketTypes=[{'key': 'vip', 'label': 'VIP', 'price': 500, 'description': description}],
+                               offers=[{'type': 'amount', 'ranges': [{'min': 500, 'max': None, 'discount': 100}]}])
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['event']['ticketTypes'][0]['description'], description)
+        event = Event.objects.get(pk=response.data['event']['id'])
+        self.assertEqual(event.ticket_types.get(key='vip').description, description)
+        self.assertEqual(event.offers[0]['ranges'], [{'min': 500, 'max': None, 'discount': 100}])
+
     def test_a_new_event_is_a_draft_until_published(self):
         self.create()
         event = Event.objects.get(name='Admin Dandiya Night')

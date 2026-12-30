@@ -84,7 +84,7 @@ def parse_rule(entry, *, allowed=KINDS, ticket_keys=(), price_for=None, admin=Fa
         raise SlotError('Offer expiry cannot precede its start date.')
     if start and expires_at and start > expires_at[:10] or starts_at and end and starts_at[:10] > end:
         raise SlotError('Offer expiry cannot precede its start date.')
-    defaults = {'percent': 'Discount', 'quantity': 'Quantity discount', 'bogo': 'Free tickets', 'price': 'Early Bird', 'flat': 'Discount'}
+    defaults = {'percent': 'Discount', 'quantity': 'Quantity discount', 'bogo': 'Free tickets', 'price': 'Early Bird', 'flat': 'Discount', 'amount': 'Amount-Based Discounts'}
     offer = dict(
         title=str(entry.get('title') or '').strip()[:100] or defaults[kind],
         description=str(entry.get('description') or '').strip()[:500],
@@ -119,19 +119,25 @@ def parse_rule(entry, *, allowed=KINDS, ticket_keys=(), price_for=None, admin=Fa
             raise SlotError('Discounted price must be below the normal price for the selected service.')
         offer['originalPrice'] = reference
     else:
+        amount_based = kind == 'amount'
+        range_label = 'Amount' if amount_based else 'Quantity'
+        maximum = 20_000_000 if amount_based else 1000  # maximum event ticket subtotal / quantity
         ranges = entry.get('ranges')
-        if not isinstance(ranges, list) or not 1 <= len(ranges) <= 30:
-            raise SlotError('Provide at least one quantity range.')
+        if not isinstance(ranges, list) or not ranges or (not amount_based and len(ranges) > 30):
+            raise SlotError(f'Provide at least one {range_label.lower()} range.')
         parsed = []
         for band in ranges:
             if not isinstance(band, dict):
-                raise SlotError('Invalid quantity range.')
-            low = integer(band.get('min'), 'Range minimum', 1, 1000)
-            high = None if band.get('max') in (None, '') else integer(band['max'], 'Range maximum', low, 1000)
-            parsed.append(dict(min=low, max=high, percent=integer(band.get('percent'), 'Range discount', 1, 100)))
+                raise SlotError(f'Invalid {range_label.lower()} range.')
+            low = integer(band.get('min'), 'Range minimum', 1, maximum)
+            high = None if band.get('max') in (None, '') else integer(band['max'], 'Range maximum', low, maximum)
+            if amount_based:
+                parsed.append(dict(min=low, max=high, discount=integer(band.get('discount'), 'Range discount', 1, low)))
+            else:
+                parsed.append(dict(min=low, max=high, percent=integer(band.get('percent'), 'Range discount', 1, 100)))
         parsed.sort(key=lambda band: band['min'])
         if any(a['max'] is None or a['max'] >= b['min'] for a, b in zip(parsed, parsed[1:])):
-            raise SlotError('Quantity ranges cannot overlap.')
+            raise SlotError(f'{range_label} ranges cannot overlap.')
         offer['ranges'] = parsed
     return offer
 
@@ -274,6 +280,11 @@ def candidate(offer, items, remaining):
     else:
         if offer['type'] == 'flat':
             cap = min(cap, offer['value'])
+        elif offer['type'] == 'amount':
+            subtotal = sum(sum(_unit_prices(item)) for item in eligible)
+            discount = next((r['discount'] for r in offer['ranges']
+                             if r['min'] <= subtotal and (r['max'] is None or subtotal <= r['max'])), 0)
+            cap = min(cap, discount, subtotal)
         if offer['type'] == 'price':
             # A fixed selling price is a price, not a capped coupon.
             cap = 10**15
@@ -285,7 +296,7 @@ def candidate(offer, items, remaining):
                 if item.get('hourlyMinutes'):
                     selling = money(Decimal(selling) * item['hourlyMinutes'] / 60)
                 reductions = {i: max(0, prices[i] - selling) for i in indices}
-            elif offer['type'] == 'flat':
+            elif offer['type'] in ('flat', 'amount'):
                 reductions = {i: prices[i] for i in indices}
             else:
                 # Half-even line discount, distributed by largest fractional

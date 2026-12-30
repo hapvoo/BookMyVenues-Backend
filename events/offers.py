@@ -11,7 +11,7 @@ from bookings.views import PENDING_HOLD_MINUTES
 from .models import EventOrder
 
 
-KINDS = ('percent', 'quantity', 'bogo', 'price')
+KINDS = ('percent', 'quantity', 'bogo', 'price', 'amount')
 
 
 def configure(event, body, ticket_rows, *, admin, user=None):

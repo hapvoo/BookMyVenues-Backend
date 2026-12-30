@@ -1,4 +1,5 @@
 from datetime import timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.urls import reverse
@@ -87,6 +88,94 @@ class EventOfferTests(EventTestCase):
         self.assertEqual(invalid.status_code, 400)
         for offers in [[{'type': 'percent', 'percent': 101}], [{'type': 'percent', 'percent': 10}, {'type': 'percent', 'percent': 15}]]:
             self.assertEqual(self.vendor_api.patch(self.vendor_url, {'offers': offers}, format='json').status_code, 400)
+
+    def test_amount_slabs_cover_boundaries_gaps_and_open_ended_ranges(self):
+        ranges = [{'min': 500, 'max': 1000, 'discount': 100},
+                  {'min': 1100, 'max': 1500, 'discount': 200},
+                  {'min': 1501, 'max': None, 'discount': 300}]
+        self.configure([{'type': 'amount', 'ranges': ranges}])
+        for price, discount in [(499, 0), (500, 100), (1000, 100), (1001, 0), (1099, 0),
+                                (1100, 200), (1500, 200), (1501, 300), (5000, 300)]:
+            with self.subTest(price=price):
+                self.event.ticket_types.filter(key='adult').update(price=price)
+                priced = quote(self.event, {'adult': 1})
+                self.assertEqual((priced['discountAmount'], priced['subtotal'], priced['fee'], priced['amount']),
+                                 (discount, price - discount, 20, price - discount + 20))
+        public = self.customer_api.get(reverse('public-event-detail', args=[self.event.slug])).data
+        self.assertEqual(public['offers'][0]['ranges'], ranges)
+
+    def test_amount_ranges_validate_and_have_no_slab_count_limit(self):
+        valid = [{'min': i * 100, 'max': i * 100 + 99, 'discount': 50} for i in range(1, 41)]
+        valid[-1]['max'] = None
+        result = self.configure([{'type': 'amount', 'ranges': list(reversed(valid))}])[0]
+        self.assertEqual(result['ranges'], valid)
+        invalid = [[], [{'min': 100, 'max': 99, 'discount': 50}],
+                   [{'min': 100, 'max': None, 'discount': 101}],
+                   [{'min': 100, 'max': 200, 'discount': 1.5}],
+                   [{'min': 100, 'max': 200, 'discount': 20}, {'min': 200, 'max': None, 'discount': 30}],
+                   [{'min': 100, 'max': None, 'discount': 20}, {'min': 200, 'max': None, 'discount': 30}]]
+        for ranges in invalid:
+            with self.subTest(ranges=ranges):
+                response = self.vendor_api.patch(self.vendor_url, {'offers': [{'id': result['id'], 'type': 'amount', 'ranges': ranges}]}, format='json')
+                self.assertEqual(response.status_code, 400, response.data)
+        self.event.refresh_from_db()
+        self.assertEqual(self.event.offers[0]['ranges'], valid)
+
+    def test_amount_offer_management_scoped_subtotal_fee_and_payment(self):
+        from bookings.models import OfferAllocation
+        self.event.ticket_types.filter(key='adult').update(price=1100)
+        vendor_url = reverse('vendor-offer-target', args=['event', self.event.pk])
+        admin_url = reverse('admin-offer-target', args=['event', self.event.pk])
+        version = self.vendor_api.get(vendor_url).data['target']['version']
+        response = self.vendor_api.patch(vendor_url, {'version': version, 'offers': [
+            {'type': 'amount', 'ticketKey': 'adult', 'ranges': [{'min': 1100, 'max': 1200, 'discount': 150}]}
+        ]}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        target = self.admin_api.get(admin_url).data['target']
+        offer = target['offers'][0]
+        offer['ranges'][0]['discount'] = 200
+        response = self.admin_api.patch(admin_url, {'version': target['version'], 'offers': [offer, {'type': 'percent', 'percent': 10}]}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.admin_api.patch(self.admin_url, {'convenienceFeePercent': '5.50'}, format='json')
+        selection = self.selection({'adult': 1, 'child': 1})
+        priced = self.customer_api.post(reverse('event-quote'), selection, format='json').data
+        self.assertEqual((priced['discountAmount'], priced['subtotal'], priced['fee'], priced['amount']),
+                         (200, 1150, Decimal('63.25'), Decimal('1213.25')))
+        self.assertEqual(priced['offer']['applicationIds'], [offer['id']])
+        self.assertEqual(sum(i['subtotal'] for i in priced['items']), 1150)
+        with patch('events.payments.create_order', return_value='order_amount_offer') as gateway:
+            response = self.customer_api.post(reverse('event-payment-order'), {**selection, 'amount': '1213.25', 'fee': '63.25', 'expectedOfferIds': [offer['id']]}, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        gateway.assert_called_once_with(Decimal('1213.25'), receipt=self.customer.phone)
+        self.assertEqual(response.data['amount'], 121325)
+        order = EventOrder.objects.get(pk=response.data['eventOrderId'])
+        allocation = OfferAllocation.objects.get(event_order=order)
+        self.assertEqual((allocation.discount, allocation.funding), (200, 'vendor'))
+        verified = self.customer_api.post(reverse('event-payment-verify'), {'eventOrderId': order.pk,
+            'razorpay_order_id': 'order_amount_offer', 'razorpay_payment_id': 'pay_amount_offer',
+            'razorpay_signature': signature('order_amount_offer', 'pay_amount_offer')}, format='json')
+        self.assertEqual(verified.status_code, 200, verified.data)
+
+    def test_amount_discount_cannot_stack_without_admin_price_permission(self):
+        vendor = self.configure([{'type': 'amount', 'ranges': [{'min': 800, 'max': None, 'discount': 100}]}])[0]
+        offers = self.configure([vendor, {'type': 'price', 'ticketKey': 'adult', 'sellingPrice': 400}], admin=True)
+        self.assertEqual(quote(self.event, {'adult': 2})['discountAmount'], 200)
+        offers[1]['allowStacking'] = True
+        self.configure(offers, admin=True)
+        priced = quote(self.event, {'adult': 2})
+        self.assertEqual((priced['discountAmount'], priced['subtotal'], len(priced['offer']['applicationIds'])), (300, 700, 2))
+
+    def test_amount_discount_cannot_reduce_payable_below_zero(self):
+        self.configure([{'type': 'amount', 'ranges': [{'min': 500, 'max': None, 'discount': 500}]}])
+        self.admin_api.patch(self.admin_url, {'convenienceFeePercent': '5.50'}, format='json')
+        self.event.refresh_from_db()
+        priced = quote(self.event, {'adult': 1})
+        self.assertEqual((priced['subtotal'], priced['fee'], priced['amount']), (0, 0, 0))
+        with patch('events.payments.create_order') as gateway:
+            response = self.customer_api.post(reverse('event-payment-order'), self.selection(), format='json')
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(response.data['code'], 'FREE_CHECKOUT_UNAVAILABLE')
+        gateway.assert_not_called()
 
     def test_early_bird_limit_cross_date_and_expired_hold(self):
         offer = self.configure([{'type': 'price', 'ticketKey': 'adult', 'sellingPrice': 400, 'ticketLimit': 2, 'redemptionLimit': 1}])[0]

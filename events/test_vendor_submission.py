@@ -75,6 +75,39 @@ class VendorSubmissionTests(EventTestCase):
         self.assertTrue(listing['canCreate'])
         self.assertIn(str(event.pk), [e['id'] for e in listing['events']])
 
+    def test_ticket_descriptions_round_trip_through_vendor_admin_and_public(self):
+        description = 'Ages 18+\n• Entry for one person\n- Includes refreshments'
+        rows = payload()['ticketTypes']
+        rows[0]['description'] = description
+        response = self.submit(ticketTypes=rows)
+        self.assertEqual(response.status_code, 201, response.data)
+        event = Event.objects.get(pk=response.data['event']['id'])
+        self.assertEqual(response.data['event']['ticketTypes'][0]['description'], description)
+        self.assertEqual(response.data['event']['ticketTypes'][1]['description'], '')
+        vendor_url = reverse('vendor-event-detail', args=[event.pk])
+        # Old clients can still replace ticket prices without erasing descriptions.
+        result = self.client_v.patch(vendor_url, {'ticketTypes': payload()['ticketTypes']}, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data['event']['ticketTypes'][0]['description'], description)
+        rows[0]['description'] = 'Vendor edit\r\n• Includes entry'
+        result = self.client_v.patch(vendor_url, {'ticketTypes': rows}, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data['event']['ticketTypes'][0]['description'], 'Vendor edit\n• Includes entry')
+        admin = admin_client(make_admin())
+        rows[0]['description'] = 'Admin edit\n• Conditions apply'
+        admin_url = reverse('admin-event', args=[event.pk])
+        result = admin.patch(admin_url, {'ticketTypes': rows, 'status': 'publish'}, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        public = self.client.get(reverse('public-event-detail', args=[event.slug]))
+        self.assertEqual(public.status_code, 200, public.data)
+        self.assertEqual(public.data['ticketTypes'][0]['description'], rows[0]['description'])
+        rows[0]['description'] = 'x' * 3001
+        self.assertEqual(admin.patch(admin_url, {'ticketTypes': rows}, format='json').status_code, 400)
+        rows[0]['description'] = ''
+        result = admin.patch(admin_url, {'ticketTypes': rows}, format='json')
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data['event']['ticketTypes'][0]['description'], '')
+
     def test_custom_category_has_its_own_approval_and_public_filter(self):
         result = self.submit(category='Others', customCategory='  Open   Mic ')
         self.assertEqual(result.status_code, 201, result.data)

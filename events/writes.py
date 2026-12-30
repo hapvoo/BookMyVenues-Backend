@@ -176,6 +176,13 @@ def parse_ticket_types(raw, *, require=True, event=None):
             'is_active': entry.get('isActive', True) is not False,
             'sort_order': index,
         })
+        # Older clients omit this field when editing existing ticket types.
+        # Only an explicit description update should replace the saved text.
+        if 'description' in entry:
+            description = entry['description'] if entry['description'] is not None else ''
+            if not isinstance(description, str) or len(description) > 3000:
+                raise SlotError('Ticket description must be text of up to 3,000 characters.')
+            parsed[-1]['description'] = description.replace('\r\n', '\n').replace('\r', '\n').strip()
 
     if not any(row['is_active'] for row in parsed):
         raise SlotError('At least one active ticket type is required.')
