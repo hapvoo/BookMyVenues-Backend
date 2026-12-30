@@ -134,13 +134,15 @@ def quote(event, raw_tickets, coupon='', user=None, *, walk_in=False):
     discount = offer.get('discount', 0)
     subtotal -= discount
     fee_per_person = None
-    if event.convenience_fee_percent is not None:
+    if walk_in:
+        fee = 0
+    elif event.convenience_fee_percent is not None:
         fee = (Decimal(subtotal) * Decimal(event.convenience_fee_percent) / 100).quantize(
             Decimal('0.01'), rounding=ROUND_HALF_UP)
     else:
         fee_per_person = event.convenience_fee
         if fee_per_person is None:
-            fee_per_person = 0 if walk_in else _booking_fee()
+            fee_per_person = _booking_fee()
         fee = seats * fee_per_person
     return {
         'items': items,

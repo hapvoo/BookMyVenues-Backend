@@ -209,9 +209,10 @@ def render(order, *, poster=True, now=None, compress=True):
             ('Ticket price', _rupees(ticket['price'])),
             ('Tickets in this order', str(order.ticket_count or ticket['total'])),
             ('Amount paid (order)', _rupees(order.amount)),
-            ('Booking fee (included)', _rupees(order.fee)),
-            ('Invoice', order.invoice_number or '-'),
         ]
+        if order.fee or not order.cash_collected:
+            details.append(('Booking fee (included)', _rupees(order.fee)))
+        details.append(('Invoice', order.invoice_number or '-'))
         c.setStrokeColor(HexColor(LINE))
         c.setLineWidth(1)
         c.line(margin, y + 14, width - margin, y + 14)

@@ -177,15 +177,16 @@ class EventOperationsTests(EmployeeTestBase):
                      'phone': '+91 98765-43105'}
         quote = self.staff.post(self.path + '/walk-ins/quote', selection, format='json')
         self.assertEqual(quote.status_code, 200, quote.data)
-        amount = Decimal('221.55')
-        self.assertEqual((quote.data['fee'], quote.data['amount']), (Decimal('11.55'), amount))
+        amount = 210
+        self.assertEqual((quote.data['fee'], quote.data['amount']), (0, amount))
         sale_body = {**selection, 'amount': amount, 'requestId': str(uuid4()), 'cashConfirmed': True}
-        bad_price = self.staff.post(self.path + '/walk-ins', {**sale_body, 'amount': 1}, format='json')
+        bad_price = self.staff.post(self.path + '/walk-ins', {**sale_body, 'amount': '221.55'}, format='json')
         self.assertEqual(bad_price.status_code, 409)
         self.assertFalse(User.objects.filter(phone='9876543105').exists())
         sale = self.staff.post(self.path + '/walk-ins', sale_body, format='json')
         self.assertEqual(sale.status_code, 201, sale.data)
         order_id = sale.data['order']['id']
+        self.assertEqual(EventOrder.objects.get(pk=order_id).fee, 0)
         self.assertEqual(sale.data['order']['method'], 'cash')
         self.assertEqual(sale.data['order']['paymentState'], 'completed')
         self.assertEqual(self.staff.post(self.path + '/walk-ins', sale_body, format='json').data['order']['id'], order_id)
@@ -256,8 +257,8 @@ class EventOperationsTests(EmployeeTestBase):
         body = {'date': '2026-12-24', 'tickets': {'type-11': 2}, 'customer': 'Offer guest', 'phone': '9876543105'}
         quote = self.staff.post(self.path + '/walk-ins/quote', body, format='json')
         self.assertEqual(quote.status_code, 200, quote.data)
-        self.assertEqual((quote.data['amount'], quote.data['freeTickets'], quote.data['seats']), (140, 1, 4))
-        sale = self.staff.post(self.path + '/walk-ins', {**body, 'amount': 140, 'requestId': str(uuid4()), 'cashConfirmed': True}, format='json')
+        self.assertEqual((quote.data['fee'], quote.data['amount'], quote.data['freeTickets'], quote.data['seats']), (0, 100, 1, 4))
+        sale = self.staff.post(self.path + '/walk-ins', {**body, 'amount': 100, 'requestId': str(uuid4()), 'cashConfirmed': True}, format='json')
         self.assertEqual(sale.status_code, 201, sale.data)
         paid, free = sale.data['tickets']
         self.assertEqual((paid['price'], free['price']), (100, 0))
