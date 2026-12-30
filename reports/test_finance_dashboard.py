@@ -6,12 +6,14 @@ returns figures that add up.
 """
 import datetime
 import uuid
+from decimal import Decimal
 
 from django.test import TestCase
 from django.utils import timezone
 
 from bookings.models import Booking
 from bookings.slots import IST, today_ist
+from employees.models import Employee
 from events.models import EventOrder
 from events.tests import admin_client, auth, make_admin, make_customer, make_event, make_vendor
 from reports import finance
@@ -332,6 +334,77 @@ class CategoryRevenueTests(FinanceBase):
         self.booking(self.hall, status='refunded', amount=2000, refund_amount=500)
         row = self.figures()['categories'][0]
         self.assertEqual((row['received'], row['refunded'], row['net']), (2000, 500, 1500))
+
+
+class BookingSourceAndFeeTests(FinanceBase):
+    def test_source_and_fee_totals_across_employees_and_vendors(self):
+        self.booking(method='venue', pay=False, collected=True, amount=800)
+        self.booking(pay_now=300, at_venue=700, collected=True)
+        self.booking(walk_in=True, pay=False, amount=700, collected=True)
+        self.booking(method='walk-in', pay=False, amount=500)
+        staff = Employee.objects.create(phone='9800000001')
+        cash = self.order(adult=2, pay=False)
+        EventOrder.objects.filter(pk=cash.pk).update(sold_by_employee=staff, cash_collected=True,
+                                                     fee=Decimal('55.50'), amount=Decimal('1055.50'))
+        other_staff = Employee.objects.create(phone='9800000002')
+        card = self.order(adult=1)
+        EventOrder.objects.filter(pk=card.pk).update(sold_by_employee=other_staff)
+        self.event = make_event(make_vendor('9000000002'), name='Second concert')
+        self.order(adult=1)
+        data = self.figures()
+        online, walk_in = data['bookingSources']['online'], data['bookingSources']['walkIn']
+        self.assertEqual(online, {'bookings': 3, 'tickets': 1, 'sales': 2320, 'cashCollected': 1500})
+        self.assertEqual(walk_in, {'bookings': 4, 'tickets': 3, 'sales': Decimal('2275.50'),
+                                   'cashCollected': Decimal('1755.50')})
+        self.assertEqual(data['bookingSources']['combined'], {key: online[key] + walk_in[key] for key in online})
+        self.assertEqual(data['bookingSources']['combined']['sales'], data['totals']['received'])
+        fees = data['feeEarnings']
+        self.assertEqual((fees['platform'], fees['convenience']), (40, Decimal('95.50')))
+        self.assertEqual((fees['online'], fees['walkIn'], fees['total']), (60, Decimal('75.50'), Decimal('135.50')))
+        self.assertEqual({row['label']: row['fees'] for row in fees['byEvent']},
+                         {'Dandiya Night': Decimal('75.50'), 'Second concert': 20})
+        self.assertEqual({row['label']: row['fees'] for row in data['categories']},
+                         {'Party hall': 40, 'Dandiya': Decimal('95.50')})
+
+    def test_frozen_fees_refunds_and_unsuccessful_or_duplicate_receipts(self):
+        self.booking(status='refunded')  # Full refund.
+        self.booking(status='refunded', pay_now=300, at_venue=700, collected=True, refund_amount=150)
+        self.booking(status='payment_pending', pay=False)
+        self.order(status='refund_pending', adult=1)
+        partial = self.order(status='refunded', refund_amount=100)
+        EventOrder.objects.filter(pk=partial.pk).update(amount=200, fee=Decimal('5.51'))
+        cash = self.order(status='refunded', pay=False)
+        EventOrder.objects.filter(pk=cash.pk).update(cash_collected=True, walk_in_request_id=uuid.uuid4())
+        failed = self.order(status='failed', pay=False)
+        EventOrder.objects.filter(pk=failed.pk).update(cash_collected=True)
+        self.booking(payment_id='pay_shared')
+        self.order(payment_id='pay_shared')
+        data = self.figures()
+        fees = data['feeEarnings']
+        self.assertEqual((fees['platform'], fees['convenience'], fees['total']), (30, Decimal('22.75'), Decimal('52.75')))
+        self.assertEqual(fees['walkIn'], 0)
+        self.assertEqual(data['checks']['duplicatePaymentRows'], 1)
+        self.assertEqual(data['events']['refunded'], cash.amount + 100)
+        self.assertEqual(data['bookingSources']['online']['cashCollected'], 700)
+
+    def test_all_filters_use_the_receipt_day_and_charge_a_split_booking_fee_once(self):
+        yesterday = self.today - datetime.timedelta(days=1)
+        split = self.booking(pay_now=300, at_venue=700, collected=True, paid_at=ist_noon(yesterday))
+        Booking.objects.filter(pk=split.pk).update(collected_at=ist_noon(self.today))
+        self.order(adult=2, paid_at=ist_noon(self.today))
+        for key in ('today', 'yesterday', '7d', '30d', 'month', 'all', 'custom'):
+            with self.subTest(key=key):
+                period = finance.resolve_range(key, yesterday.isoformat(), yesterday.isoformat(), today=self.today)
+                data = finance.dashboard(period)
+                capture_day = int(period.contains(ist_noon(yesterday)))
+                cash_day = int(period.contains(ist_noon(self.today)))
+                source = data['bookingSources']['online']
+                self.assertEqual((source['bookings'], source['tickets']), (capture_day + cash_day, 2 * cash_day))
+                self.assertEqual((source['sales'], source['cashCollected']), (300 * capture_day + 1720 * cash_day, 700 * cash_day))
+                fees = data['feeEarnings']
+                self.assertEqual((fees['platform'], fees['convenience']), (20 * capture_day, 20 * cash_day))
+                self.assertEqual(fees['total'], sum(row['fees'] for row in data['categories']))
+                self.assertEqual(fees['convenience'], sum(row['fees'] for row in fees['byEvent']))
 
 
 class SharedDefinitionTests(FinanceBase):

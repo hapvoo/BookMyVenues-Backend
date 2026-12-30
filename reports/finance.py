@@ -6,7 +6,7 @@ The super admin's Dashboard reads `dashboard()`; the bootstrap rows (venue
 revenue, vendor revenue, a customer's total spent) read `venue_money()` /
 `order_money()`. Nothing else should re-derive these numbers.
 
-DEFINITIONS (₹, whole rupees)
+DEFINITIONS (₹)
 
   online received   a payment the gateway CAPTURED: the row carries a
                     razorpay_payment_id. That id is only ever written after a
@@ -21,8 +21,8 @@ DEFINITIONS (₹, whole rupees)
   cash collected    money taken at the venue AND confirmed by the vendor
                     ticking "cash collected" (Booking.collected): the whole
                     bill for walk-ins and legacy pay-at-venue bookings, the
-                    at-venue remainder of a part payment. Only on a booking
-                    that still stands (confirmed).
+                    at-venue remainder of a part payment. Includes recorded
+                    employee cash sales of event tickets.
   pending collection  that same cash on a confirmed booking the vendor has
                     NOT marked collected yet. Shown separately, never added
                     to revenue.
@@ -49,11 +49,12 @@ DATES (IST calendar days)
 DUPLICATES
   A webhook redelivery or a retried checkout updates the SAME row, so it can
   never add a second payment. As a last guard, a payment id seen on two rows
-  of the same table is counted once (`duplicatePaymentRows` reports any).
+  is counted once (`duplicatePaymentRows` reports any).
 """
 import datetime
 from collections import defaultdict
 from dataclasses import dataclass, field
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db.models import Q
 
@@ -185,7 +186,7 @@ def venue_money(booking):
     money = Money()
     if _captured(booking):
         money.online = booking.online_amount or 0
-    if booking.status == 'confirmed':
+    if booking.status == 'confirmed' or (booking.collected and booking.status in CAPTURE_STATUSES):
         due = venue_cash_owed(booking)
         if due:
             if booking.collected:
@@ -209,18 +210,17 @@ def order_money(order):
     money = Money()
     if _captured(order):
         money.online = order.amount or 0
-    if order.cash_collected:
+    elif order.cash_collected and order.status in CAPTURE_STATUSES:
         money.cash = order.amount or 0
-    _refunds(money, order)
+    _refunds(money, order, refundable=money.received)
     return money
 
 
-def _refunds(money, row):
-    captured = money.online
+def _refunds(money, row, *, refundable=None):
+    captured = money.online if refundable is None else refundable
     if row.status == 'refunded':
         amount, basis = refund_figures('refunded', row.refund_amount, captured)
-        # Never more than was received online (a malformed amount can't
-        # make net revenue go below what the row brought in).
+        # A refund cannot exceed the payment it returns.
         money.refunded = min(amount or 0, captured) if captured else 0
         money.refund_basis = basis
     elif row.status == 'refund_pending':
@@ -346,6 +346,15 @@ def _category_label(category):
     return canonical_category(category or '') or 'Uncategorised'
 
 
+def _earned_fee(fee, received, refunded):
+    fee = Decimal(min(fee, received))
+    if not refunded:
+        return fee
+    # Refund records carry a total, with no separate fee component.
+    refunded_fee = (fee * refunded / received).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    return fee - refunded_fee
+
+
 def dashboard(period):
     """Every number the super admin Dashboard shows for one period."""
     from bookings.models import Booking
@@ -354,22 +363,36 @@ def dashboard(period):
     venue_t, event_t = _Totals(), _Totals()
     venue_c, event_c = _Counts(), _Counts()
     categories = {}
+    sources = {key: {'bookings': 0, 'tickets': 0, 'sales': 0, 'cashCollected': 0}
+               for key in ('online', 'walkIn')}
+    earnings = {'platform': 0, 'convenience': 0, 'online': 0, 'walkIn': 0}
+    event_fees = {}
     daily = defaultdict(lambda: {'venue': 0, 'event': 0})
     duplicates = 0
 
-    def add_category(source, label, amount, refunded):
-        key = f'{source}:{label.lower()}'
+    def add_receipt(product, channel, label, moment, amount, refunded, fee, *, cash=False, order=None):
+        earned = _earned_fee(fee, amount, refunded)
+        sources[channel]['sales'] += amount
+        if cash:
+            sources[channel]['cashCollected'] += amount
+        earnings[channel] += earned
+        earnings['convenience' if product == 'event' else 'platform'] += earned
+        if order is not None:
+            event_key = str(order.event_id) if order.event_id else f'archived:{order.event_name}'
+            event_row = event_fees.setdefault(event_key, {
+                'key': event_key, 'label': order.event_name or 'Unnamed event', 'fees': 0,
+            })
+            event_row['fees'] += earned
+        key = f'{product}:{label.lower()}'
         row = categories.setdefault(key, {
-            'key': key, 'label': label, 'source': source,
-            'received': 0, 'refunded': 0, 'payments': 0,
+            'key': key, 'label': label, 'source': product,
+            'received': 0, 'refunded': 0, 'payments': 0, 'fees': 0,
         })
         row['received'] += amount
         row['refunded'] += refunded
         row['payments'] += 1
-
-    def add_day(source, moment, amount):
-        if amount:
-            daily[moment.astimezone(IST).date().isoformat()][source] += amount
+        row['fees'] += earned
+        daily[moment.astimezone(IST).date().isoformat()][product] += amount
 
     bookings = _prefilter(
         Booking.objects.exclude(status='removed'),
@@ -384,32 +407,39 @@ def dashboard(period):
         elif money.online:
             seen.add(booking.razorpay_payment_id)
         label = _category_label(booking.category)
+        channel = 'walkIn' if is_walk_in(booking) else 'online'
+        # Vendor walk-ins predate the frozen fee field and have always been fee-free.
+        fee = 0 if channel == 'walkIn' else booking.fee
         if money.online and period.contains(online_moment(booking)):
             venue_t.online += money.online
             venue_t.refunded += money.refunded
             venue_t.refund_pending += money.refund_pending
             venue_t.payments += 1
-            add_category('venue', label, money.online, money.refunded)
-            add_day('venue', online_moment(booking), money.online)
+            add_receipt('venue', channel, label, online_moment(booking), money.online, money.refunded, fee)
         if money.cash and period.contains(cash_moment(booking)):
             venue_t.cash += money.cash
             venue_t.payments += 1
-            add_category('venue', label, money.cash, 0)
-            add_day('venue', cash_moment(booking), money.cash)
+            # A split booking collects the platform fee out of its gateway payment first.
+            cash_fee = max(0, fee - booking.online_amount) if booking.razorpay_payment_id else fee
+            add_receipt('venue', channel, label, cash_moment(booking), money.cash, 0, cash_fee, cash=True)
         if money.cash_pending and period.contains(booking.created_at):
             venue_t.cash_pending += money.cash_pending
         if period.contains(count_moment(booking, money)):
             venue_c.total += 1
-            venue_c.states[row_state(booking, money)] += 1
+            state = row_state(booking, money)
+            venue_c.states[state] += 1
+            if state in ('paid', 'awaiting_cash') or (booking.status == 'confirmed' and booking.amount == 0):
+                sources[channel]['bookings'] += 1
             if money.cancelled_paid:
                 venue_c.cancelled_paid += 1
 
     orders = _prefilter(
         EventOrder.objects.exclude(status='removed'), period, ('created_at', 'paid_at'),
     )
-    seen = set()
     for order in orders.iterator(chunk_size=500):
         money = order_money(order)
+        channel = 'walkIn' if order.sold_by_employee_id or order.walk_in_request_id else 'online'
+        label = order.event_category or 'Event'
         if money.online and order.razorpay_payment_id in seen:
             duplicates += 1
             money.online, money.refunded, money.refund_pending = 0, 0, 0
@@ -420,13 +450,14 @@ def dashboard(period):
             event_t.refunded += money.refunded
             event_t.refund_pending += money.refund_pending
             event_t.payments += 1
-            add_category('event', order.event_category or 'Event', money.online, money.refunded)
-            add_day('event', online_moment(order), money.online)
+            add_receipt('event', channel, label, online_moment(order), money.online, money.refunded, order.fee, order=order)
         if money.cash and period.contains(cash_moment(order)):
             event_t.cash += money.cash
+            event_t.refunded += money.refunded
+            event_t.refund_pending += money.refund_pending
             event_t.payments += 1
-            add_category('event', order.event_category or 'Event', money.cash, 0)
-            add_day('event', cash_moment(order), money.cash)
+            add_receipt('event', channel, label, cash_moment(order), money.cash, money.refunded, order.fee,
+                        cash=True, order=order)
         if period.contains(count_moment(order, money)):
             event_c.total += 1
             state = row_state(order, money)
@@ -435,9 +466,15 @@ def dashboard(period):
                 event_c.cancelled_paid += 1
             if state == 'paid':
                 event_c.tickets += order.ticket_count or 0
+            if state == 'paid' or (order.status == 'confirmed' and order.amount == 0 and
+                                   (order.cash_collected or order.razorpay_payment_id)):
+                sources[channel]['bookings'] += 1
+                sources[channel]['tickets'] += order.ticket_count or 0
 
     venue, events = venue_t.json(), event_t.json()
     total = {key: venue[key] + events[key] for key in venue}
+    sources['combined'] = {k: sources['online'][k] + sources['walkIn'][k] for k in sources['online']}
+    earnings['total'] = earnings['platform'] + earnings['convenience']
 
     received_total = total['received']
     category_rows = sorted(categories.values(), key=lambda r: (-r['received'], r['label'].lower()))
@@ -450,6 +487,8 @@ def dashboard(period):
     return {
         'period': period.as_json(),
         'totals': total,
+        'bookingSources': sources,
+        'feeEarnings': {**earnings, 'byEvent': sorted(event_fees.values(), key=lambda r: (-r['fees'], r['label'], r['key']))},
         'venue': venue,
         'events': events,
         'counts': {
@@ -484,4 +523,9 @@ DEFINITIONS = {
     'dates': 'Payments count on the day they were paid (IST); cash on the day it was marked collected. '
              'Booking and order counts use the payment day when paid, otherwise the day the booking was made.',
     'tickets': 'One event order can hold several tickets: orders and tickets are counted separately.',
+    'sources': 'Bookings by source counts confirmed bookings, including venue bookings awaiting cash. Tickets are '
+               'individual event tickets. Sales and cash collected are gross receipts before refunds.',
+    'fees': 'Fees use the amount saved on each booking. Venue fees and event fees together make up HAPVOO fee revenue. '
+            'Online and walk-in earnings split that same total by booking source. Partial refunds reduce the fee '
+            'in proportion to the payment returned, rounded to the nearest paise.',
 }
