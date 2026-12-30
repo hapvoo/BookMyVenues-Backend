@@ -9,6 +9,7 @@ from rest_framework.exceptions import AuthenticationFailed, NotFound, Validation
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 
+from accounts.models import User
 from accounts.serializers import MobileNumberField
 from bookings import checkin
 from bookings.offer_allocations import record_allocations
@@ -142,6 +143,8 @@ class WalkInFields(serializers.Serializer):
 
 
 class WalkInSaleFields(WalkInFields):
+    customer = serializers.CharField(max_length=150)
+    phone = MobileNumberField()
     requestId = serializers.UUIDField()
     amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0)
     cashConfirmed = serializers.BooleanField()
@@ -153,7 +156,7 @@ def priced_walk_in(event, data):
     day = EventDate.objects.filter(event=event, date=data['date']).first()
     if day is None:
         raise NotFound('Event date not found.')
-    return day, quote(event, data['tickets'])
+    return day, quote(event, data['tickets'], walk_in=True)
 
 
 def sale_response(order, status=200):
@@ -217,10 +220,11 @@ class WalkInSaleView(EmployeeView):
         except (InventoryError, PricingError) as error:
             return sale_error(error)
 
-        # Walk-in contact details are recorded on the order. A typed number
-        # does not establish ownership of a customer account.
+        customer, _ = User.objects.get_or_create(
+            phone=data['phone'], defaults={'name': data['customer'], 'is_customer': True},
+        )
         fields = build_order_fields(
-            None, data, {**pricing, 'event': event, 'event_date': day},
+            customer, data, {**pricing, 'event': event, 'event_date': day},
             customer_phone=data['phone'],
         )
         order = EventOrder.objects.create(
@@ -240,6 +244,65 @@ class WalkInTicketView(EmployeeView):
         response = HttpResponse(render(order), content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{filename(order)}"'
         return response
+
+
+def repeat_scan_message(count):
+    suffix = 'th' if 11 <= count % 100 <= 13 else {1: 'st', 2: 'nd', 3: 'rd'}.get(count % 10, 'th')
+    return f'Already checked in — You are scanning this ticket for the {count}{suffix} time.'
+
+
+def record_ticket_scans(order, available, presented, employee):
+    # The caller holds the order lock shared with the vendor check-in path.
+    entries = {entry.ticket_number: entry for entry in order.employee_check_ins.select_related('employee')}
+    selected = [ticket for ticket in available if presented is None or ticket['number'] == presented['number']]
+    new = [ticket for ticket in selected if not order.checked_in_at and ticket['number'] not in entries]
+    now = timezone.now()
+    if new:
+        created = EmployeeCheckIn.objects.bulk_create([
+            EmployeeCheckIn(order=order, employee=employee, ticket_number=ticket['number'], admissions=ticket['seats'])
+            for ticket in new
+        ])
+        entries.update((entry.ticket_number, entry) for entry in created)
+        if len(entries) == len(available):
+            order.checked_in_at = now
+            order.save(update_fields=['checked_in_at'])
+
+    scans = []
+    # A booking ID admits only the outstanding tickets. Once all have entered,
+    # it re-verifies each ticket, retaining its individual history.
+    for ticket in new or selected:
+        key = str(ticket['number'])
+        entry = entries.get(ticket['number'])
+        if entry:
+            first_at = entry.created_at
+            operator = f'{entry.employee.name} ({entry.employee.employee_id})'
+        else:
+            # Whole-order admissions made through the vendor portal.
+            first_at = order.checked_in_at
+            operator = (order.checked_in_by.name or 'Venue staff') if order.checked_in_by_id else None
+        count = 1
+        latest = first_at
+        if not new:
+            count = order.ticket_rescans.get(key, {}).get('count', 1) + 1
+            latest = now
+            order.ticket_rescans[key] = {'count': count, 'lastScannedAt': latest.isoformat()}
+        scans.append({
+            'ticketId': ticket['ticketId'], 'checkedInAt': first_at, 'checkedInBy': operator,
+            'lastScannedAt': latest, 'scanCount': count,
+        })
+    message = 'Valid ticket — Check-in successful.'
+    if not new:
+        order.save(update_fields=['ticket_rescans'])
+        message = repeat_scan_message(scans[0]['scanCount']) if len(scans) == 1 else 'Already checked in.'
+    return Response({
+        'code': checkin.CHECKED_IN if new else checkin.ALREADY_CHECKED_IN,
+        'message': message,
+        'orderId': order.pk,
+        'tickets': [scan['ticketId'] for scan in scans],
+        'admissions': sum(ticket['seats'] for ticket in new),
+        'checkedInAt': scans[0]['checkedInAt'],
+        'scans': scans,
+    })
 
 
 class EmployeeCheckInView(EmployeeView):
@@ -262,34 +325,13 @@ class EmployeeCheckInView(EmployeeView):
         order = EventOrder.objects.select_for_update().get(pk=found.pk)
         if order.event_id != event.pk:
             return Response({'code': checkin.WRONG_VENUE, 'message': 'This ticket is for a different event.'}, status=409)
+        presented = getattr(found, '_ticket', None)
+        order._ticket = presented
         code, message = checkin.evaluate('event', order)
-        if code != checkin.VALID:
+        if code not in (checkin.VALID, checkin.ALREADY_CHECKED_IN):
             return Response({'code': code, 'message': message}, status=409)
         available = tickets_for(order)
         if not available:
             return Response({'code': checkin.PAYMENT_INCOMPLETE, 'message': 'This booking has no valid paid tickets.'}, status=409)
 
-        entries = order.employee_check_ins.all()
-        used = set(entries.values_list('ticket_number', flat=True))
-        presented = getattr(found, '_ticket', None)
-        numbers = [ticket for ticket in available if ticket['number'] not in used and (
-            presented is None or ticket['number'] == presented['number']
-        )]
-        if not numbers:
-            return Response({'code': checkin.ALREADY_CHECKED_IN, 'message': 'This ticket is already checked in.'}, status=409)
-
-        EmployeeCheckIn.objects.bulk_create([
-            EmployeeCheckIn(order=order, employee=employee, ticket_number=ticket['number'], admissions=ticket['seats'])
-            for ticket in numbers
-        ])
-        now = timezone.now()
-        if len(used) + len(numbers) == len(available):
-            order.checked_in_at = now
-            order.save(update_fields=['checked_in_at'])
-        return Response({
-            'code': checkin.CHECKED_IN,
-            'orderId': order.id,
-            'tickets': [ticket['ticketId'] for ticket in numbers],
-            'admissions': sum(ticket['seats'] for ticket in numbers),
-            'checkedInAt': now,
-        })
+        return record_ticket_scans(order, available, presented, employee)

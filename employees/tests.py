@@ -1,17 +1,19 @@
 from datetime import datetime, time, timedelta
+from decimal import Decimal
 from io import BytesIO
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.cache import cache
+from django.db import connections
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import override_settings
+from django.test import TransactionTestCase, override_settings, skipUnlessDBFeature
 from PIL import Image
 from rest_framework.test import APIClient, APITestCase
 
 from accounts.models import PhoneOTP, User
 from accounts.views import _access_token
-from bookings.slots import IST
+from bookings.slots import IST, today_ist
 from events.models import Event, EventDate, EventOrder, TicketType
 from .models import Employee, EmployeeCheckIn, EventAssignment
 
@@ -168,13 +170,19 @@ class EventOperationsTests(EmployeeTestBase):
         self.assertTrue(EventAssignment.objects.filter(event=self.event, employee=self.second).exists())
 
     def test_cash_order_retry_shared_capacity_pdf_checkin_and_reports(self):
-        selection = {'date': '2026-12-24', 'tickets': {'type-11': 2}, 'customer': 'Walk-in customer'}
+        self.event.convenience_fee_percent = Decimal('5.50')
+        self.event.save(update_fields=['convenience_fee_percent'])
+        self.event.ticket_types.filter(key='type-11').update(price=105)
+        selection = {'date': '2026-12-24', 'tickets': {'type-11': 2}, 'customer': 'Walk-in customer',
+                     'phone': '+91 98765-43105'}
         quote = self.staff.post(self.path + '/walk-ins/quote', selection, format='json')
         self.assertEqual(quote.status_code, 200, quote.data)
-        self.assertEqual(quote.data['amount'], 240)
-        sale_body = {**selection, 'amount': 240, 'requestId': str(uuid4()), 'cashConfirmed': True}
+        amount = Decimal('221.55')
+        self.assertEqual((quote.data['fee'], quote.data['amount']), (Decimal('11.55'), amount))
+        sale_body = {**selection, 'amount': amount, 'requestId': str(uuid4()), 'cashConfirmed': True}
         bad_price = self.staff.post(self.path + '/walk-ins', {**sale_body, 'amount': 1}, format='json')
         self.assertEqual(bad_price.status_code, 409)
+        self.assertFalse(User.objects.filter(phone='9876543105').exists())
         sale = self.staff.post(self.path + '/walk-ins', sale_body, format='json')
         self.assertEqual(sale.status_code, 201, sale.data)
         order_id = sale.data['order']['id']
@@ -185,6 +193,17 @@ class EventOperationsTests(EmployeeTestBase):
             self.path + '/walk-ins', {**sale_body, 'requestId': str(uuid4())}, format='json',
         ).data['code'], 'SOLD_OUT')
         self.assertEqual(EventOrder.objects.filter(event=self.event).count(), 1)
+        customer = User.objects.get(phone='9876543105', is_customer=True)
+        self.assertEqual(customer.name, selection['customer'])
+        with patch('accounts.views.generate_code', return_value='012345'), patch('accounts.views.deliver_otp'):
+            self.assertEqual(self.client.post('/api/users/auth/otp', {'phone': customer.phone}).status_code, 200)
+        login = self.client.post('/api/users/auth/verify', {'phone': customer.phone, 'otp': '012345'})
+        self.assertEqual(login.status_code, 200, login.data)
+        buyer = APIClient()
+        buyer.credentials(HTTP_AUTHORIZATION='Bearer ' + login.data['token'])
+        ticket = buyer.get('/api/users/me/booking-history').data['items'][0]['record']
+        self.assertEqual((ticket['id'], ticket['ticketPdf']), (order_id, True))
+        self.assertTrue(buyer.get(f'/api/users/me/event-orders/{order_id}/tickets.pdf').content.startswith(b'%PDF'))
         pdf = self.staff.get(f'{self.path}/walk-ins/{order_id}/tickets.pdf')
         self.assertEqual(pdf.status_code, 200)
         self.assertTrue(pdf.content.startswith(b'%PDF'))
@@ -199,27 +218,42 @@ class EventOperationsTests(EmployeeTestBase):
         scanned = self.staff.post(self.path + '/check-ins', {'bookingId': first['qr']}, format='json')
         self.assertEqual(scanned.status_code, 200, scanned.data)
         self.assertEqual(scanned.data['admissions'], 2)
+        self.assertEqual(scanned.data['message'], 'Valid ticket — Check-in successful.')
         duplicate = self.staff.post(self.path + '/check-ins', {'bookingId': first['ticketId']}, format='json')
-        self.assertEqual(duplicate.status_code, 409, duplicate.data)
+        self.assertEqual(duplicate.status_code, 200, duplicate.data)
+        self.assertEqual(duplicate.data['message'], 'Already checked in — You are scanning this ticket for the 2nd time.')
+        self.assertEqual(duplicate.data['admissions'], 0)
         self.assertEqual(self.staff.get(self.path).data['inventory']['checkIns'], 2)
         report = self.admin_client.get('/api/admin/employees/sales?fromDate=2026-12-24&toDate=2026-12-24')
         self.assertEqual(report.data['results'][0]['checkedInTickets'], 1)
-        self.assertEqual(report.data['totals'], {'cash': 240, 'tickets': 2, 'bookings': 1})
-        self.assertEqual(report.data['byTicketType'][0]['subtotal'], 200)
+        self.assertEqual(report.data['totals'], {'cash': amount, 'tickets': 2, 'bookings': 1})
+        self.assertEqual(report.data['byTicketType'][0]['subtotal'], 210)
         verified = self.admin_client.post('/api/admin/check-ins/verify', {'bookingId': first['qr']}, format='json')
         self.assertEqual(verified.data['code'], 'ALREADY_CHECKED_IN')
-        self.assertEqual(verified.data['booking']['paidCash'], 240)
+        self.assertEqual(verified.data['booking']['paidCash'], amount)
         self.assertEqual(self.staff.post(self.path + '/check-ins',
-                                         {'bookingId': second['ticketId']}, format='json').status_code, 200)
+                                         {'bookingId': order_id}, format='json').data['tickets'], [second['ticketId']])
+        self.assign(self.second, self.event)
+        other_staff = self.login(self.second.phone)
+        later = datetime(2026, 12, 24, 16, 30, tzinfo=IST)
+        with patch('django.utils.timezone.now', return_value=later):
+            for count, ordinal in enumerate(('3rd', '4th', '5th'), start=3):
+                repeat = other_staff.post(self.path + '/check-ins', {'bookingId': first['qr']}, format='json')
+                self.assertEqual(repeat.data['message'], f'Already checked in — You are scanning this ticket for the {ordinal} time.')
+                scan = repeat.data['scans'][0]
+                self.assertEqual((scan['scanCount'], scan['lastScannedAt']), (count, later))
+                self.assertEqual(scan['checkedInAt'], scanned.data['checkedInAt'])
+                self.assertIn(self.employee.employee_id, scan['checkedInBy'])
         self.assertEqual(EmployeeCheckIn.objects.filter(order_id=order_id).count(), 2)
         dashboard = self.staff.get('/api/employees/me').data
-        self.assertEqual(dashboard['totals'], {'cashCollected': 240, 'ticketsSold': 2, 'walkInBookings': 1, 'checkIns': 4})
+        self.assertEqual(dashboard['totals'], {'cashCollected': amount, 'ticketsSold': 2, 'walkInBookings': 1, 'checkIns': 4})
+        self.assertEqual(other_staff.get('/api/employees/me').data['totals']['checkIns'], 0)
 
     def test_free_promotional_cash_ticket_scans_and_counts_group_admissions(self):
         from events.offers import configure
         configure(self.event, {'offers': [{'type': 'bogo', 'buy': 1, 'free': 1, 'ticketKey': 'type-11'}]}, None, admin=True, user=self.admin)
         self.event.save()
-        body = {'date': '2026-12-24', 'tickets': {'type-11': 2}, 'customer': 'Offer guest'}
+        body = {'date': '2026-12-24', 'tickets': {'type-11': 2}, 'customer': 'Offer guest', 'phone': '9876543105'}
         quote = self.staff.post(self.path + '/walk-ins/quote', body, format='json')
         self.assertEqual(quote.status_code, 200, quote.data)
         self.assertEqual((quote.data['amount'], quote.data['freeTickets'], quote.data['seats']), (140, 1, 4))
@@ -231,11 +265,46 @@ class EventOperationsTests(EmployeeTestBase):
         self.assertEqual(scan.status_code, 200, scan.data)
         self.assertEqual(scan.data['admissions'], 2)
         duplicate = self.staff.post(self.path + '/check-ins', {'bookingId': free['ticketId']}, format='json')
-        self.assertEqual(duplicate.status_code, 409, duplicate.data)
+        self.assertEqual(duplicate.status_code, 200, duplicate.data)
+        self.assertEqual(duplicate.data['admissions'], 0)
         self.assertEqual(self.staff.get(self.path).data['inventory']['remaining'], 1)
         pdf = self.staff.get(f"{self.path}/walk-ins/{sale.data['order']['id']}/tickets.pdf")
         self.assertEqual(pdf.status_code, 200, pdf.data if hasattr(pdf, 'data') else '')
         self.assertTrue(pdf.content.startswith(b'%PDF'))
+
+    def test_existing_customer_and_no_platform_fee(self):
+        self.event.convenience_fee = None
+        self.event.save(update_fields=['convenience_fee'])
+        buyer = User.objects.create(phone='9876543105', name='Original name', email='guest@example.test')
+        body = {'date': '2026-12-24', 'tickets': {'type-11': 1}, 'customer': 'Printed name', 'phone': buyer.phone,
+                'amount': 100, 'requestId': str(uuid4()), 'cashConfirmed': True}
+        for invalid in ({'customer': ' '}, {'phone': ''}, {'phone': '1234'}):
+            self.assertEqual(self.staff.post(self.path + '/walk-ins', {**body, **invalid}, format='json').status_code, 400)
+        with patch('events.pricing._booking_fee', return_value=80):
+            self.assertEqual(self.staff.post(self.path + '/walk-ins/quote', body, format='json').data['fee'], 0)
+            sale = self.staff.post(self.path + '/walk-ins', body, format='json')
+        self.assertEqual(sale.status_code, 201, sale.data)
+        self.assertEqual(buyer.event_orders.get().customer_name, 'Printed name')
+        buyer.refresh_from_db()
+        self.assertEqual((buyer.name, buyer.email), ('Original name', 'guest@example.test'))
+
+    def test_reverify_existing_whole_order_admission(self):
+        checked_at = datetime(2026, 12, 24, 15, 0, tzinfo=IST)
+        order = EventOrder.objects.create(event=self.event, date=checked_at.date(), status='confirmed',
+                                         razorpay_payment_id='paid', checked_in_at=checked_at, checked_in_by=self.admin,
+                                         items=[{'qty': 1, 'seatsPerTicket': 3}], seats=3, ticket_count=1)
+        ticket = {'bookingId': f'{order.pk}-01'}
+        repeat = self.staff.post(self.path + '/check-ins', ticket, format='json')
+        self.assertEqual(repeat.status_code, 200, repeat.data)
+        scan = repeat.data['scans'][0]
+        self.assertEqual((scan['checkedInAt'], scan['checkedInBy'], scan['scanCount']), (checked_at, 'Admin', 2))
+        self.assertEqual(repeat.data['admissions'], 0)
+        self.assertFalse(order.employee_check_ins.exists())
+        order.status = 'refunded'
+        order.save(update_fields=['status'])
+        self.assertEqual(self.staff.post(self.path + '/check-ins', ticket, format='json').status_code, 409)
+        order.refresh_from_db()
+        self.assertEqual(order.ticket_rescans['1']['count'], 2)
 
     def test_online_holds_count_against_staff_sales(self):
         day = self.event.dates.get()
@@ -254,3 +323,38 @@ class EventOperationsTests(EmployeeTestBase):
         }, format='json')
         self.assertEqual(result.status_code, 200, result.data)
         self.assertTrue(self.staff.get(self.path).data['inventory']['walkInAvailable'])
+
+
+class ConcurrentEmployeeScanTests(TransactionTestCase):
+    @skipUnlessDBFeature('has_select_for_update')
+    def test_two_employees_scan_one_family_ticket(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from events.tickets import tickets_for
+
+        event = Event.objects.create(name='Family event', slug='family', start_time=time(10), end_time=time(20))
+        order = EventOrder.objects.create(event=event, date=today_ist(), status='confirmed', razorpay_payment_id='paid',
+                                         items=[{'qty': 1, 'seatsPerTicket': 4}], seats=4, ticket_count=1)
+        qr = tickets_for(order)[0]['qr']
+        staff = []
+        for phone in ('9876543110', '9876543111'):
+            employee = Employee.objects.create(phone=phone, status=Employee.Status.APPROVED, is_active=True)
+            EventAssignment.objects.create(employee=employee, event=event)
+            staff.append(employee)
+        barrier = Barrier(2)
+
+        def scan(employee):
+            try:
+                client = APIClient()
+                client.force_authenticate(employee, {'version': employee.session_version})
+                barrier.wait(timeout=10)
+                response = client.post(f'/api/employees/events/{event.pk}/check-ins', {'bookingId': qr}, format='json')
+                self.assertEqual(response.status_code, 200, response.data)
+                return response.data['admissions'], response.data['scans'][0]['scanCount']
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(scan, staff))
+        self.assertEqual(sorted(results), [(0, 2), (4, 1)])
+        self.assertEqual(order.employee_check_ins.count(), 1)

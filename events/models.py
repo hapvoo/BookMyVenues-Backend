@@ -475,6 +475,8 @@ class EventOrder(models.Model):
     confirmation_sent_at = models.DateTimeField(null=True, blank=True)
     # Whole-order entry marker. Employee scans also record individual tickets.
     checked_in_at = models.DateTimeField(null=True, blank=True)
+    # Per ticket number, populated only on repeat scans. The original entry counts as scan one.
+    ticket_rescans = models.JSONField(default=dict, db_default={}, blank=True)
     checked_in_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True,
         on_delete=models.SET_NULL, related_name='checked_in_event_orders',
