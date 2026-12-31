@@ -35,6 +35,7 @@ from bookings.slots import SlotError, parse_date
 
 from venues.subcategories import SubCategoryError
 
+from .admin_booking_finance import event_finances, event_workbook
 from .catalog import save_category_selection
 from .models import Event, EventOrder
 from .offers import configure
@@ -456,19 +457,17 @@ class AdminEventOrdersView(_AdminEventView):
             except SlotError as error:
                 return detail(str(error), status.HTTP_400_BAD_REQUEST)
 
-        rows = []
-        tickets = revenue = 0
-        for order in orders:
-            rows.append(admin_order_record(order))
-            if order.status == 'confirmed':
-                tickets += order.ticket_count
-                revenue += order.subtotal
+        orders = list(orders)
+        summary, details = event_finances(orders)
+        if request.query_params.get('export') == 'xlsx':
+            return event_workbook(event, orders, summary, details)
 
         return Response({
-            'orders': rows,
-            'total': len(rows),
-            'ticketsSold': tickets,
-            'revenue': revenue,
+            'orders': [admin_order_record(order) for order in orders],
+            'total': len(orders),
+            'ticketsSold': summary['ticketsSold'],
+            'revenue': summary['ticketRevenue'],
+            'financialSummary': summary,
             'event': {'id': str(event.id), 'name': event.name, 'status': event.status},
         })
 

@@ -216,3 +216,57 @@ class AdminBookingsListTests(EventTestCase):
             response = self.bootstrap(client)
             self.assertIn(response.status_code, (401, 403))
             self.assertNotIn('eventOrders', response.data)
+
+    def test_event_workbook_reconciles_to_popup(self):
+        from reports.fixtures import read_sheets
+
+        online = self.make_order('confirmed', payment_id='pay_ok')
+        EventOrder.objects.filter(pk=online.pk).update(
+            offer={'discount': 200, 'platformDiscount': 75},
+            fee='20.25', amount='1020.25',
+            items=[{'label': 'Adult', 'qty': 1}, {'label': 'Child', 'qty': 1}],
+        )
+        cash = self.make_order('confirmed')
+        EventOrder.objects.filter(pk=cash.pk).update(cash_collected=True)
+        refunded = self.make_order('refunded', payment_id='pay_returned')
+        EventOrder.objects.filter(pk=refunded.pk).update(refund_amount='800.50')
+        duplicate = self.make_order('confirmed', payment_id='pay_returned')
+        failed = self.make_order('failed', payment_id='pay_inconsistent')
+        pending = self.make_order('refund_pending', payment_id='pay_pending')
+        full_refund = self.make_order('refunded', payment_id='pay_full')
+        self.make_order('payment_pending')
+        self.make_order('removed')
+        self.make_order('confirmed', payment_id='pay_other', event=make_event(name='Other'))
+        url = reverse('admin-event-orders', args=[self.event.id])
+        summary = self.client.get(url).data['financialSummary']
+        self.assertEqual(summary['totalOrders'], 8)
+        self.assertEqual(summary['ticketsSold'], 4)
+        self.assertEqual(summary['vendorPayable'], 2075)
+        self.assertEqual(summary['feeEarnings'], 40.25)
+        self.assertEqual(summary['totalCollected'], 3279.75)
+        self.assertEqual(summary['sources'], {
+            'Online': {'orders': 7, 'collected': 2259.75},
+            'Walk-in': {'orders': 1, 'collected': 1020},
+        })
+        sheets = read_sheets(self.client.get(url, {'export': 'xlsx'}))
+        self.assertEqual(list(sheets), ['Financial Summary', 'Detailed Bookings'])
+        metrics = {r['Metric']: r['Value'] for r in sheets['Financial Summary']}
+        self.assertEqual(metrics['Total collected (after refunds)'], summary['totalCollected'])
+        rows = {r['Order ID']: r for r in sheets['Detailed Bookings']}
+        self.assertEqual(len(rows), summary['totalOrders'])
+        self.assertEqual(rows[online.pk]['Ticket amount before discount'], 1200)
+        self.assertEqual(rows[online.pk]['Discount'], 200)
+        self.assertIn('Child', rows[online.pk]['Ticket category'])
+        self.assertEqual(rows[cash.pk]['Booking source'], 'Walk-in')
+        self.assertEqual(rows[duplicate.pk]['Total paid'], 0)
+        self.assertEqual(rows[failed.pk]['Total paid'], 0)
+        self.assertEqual(rows[pending.pk]['Refunds issued'], 0)
+        self.assertEqual(rows[full_refund.pk]['Refunds issued'], 1020)
+        self.assertEqual(sum(r['Vendor payable'] for r in rows.values()), summary['vendorPayable'])
+        self.assertEqual(sum(r['Total paid'] - r['Refunds issued'] for r in rows.values()),
+                         summary['totalCollected'])
+
+    def test_event_export_requires_super_admin(self):
+        url = reverse('admin-event-orders', args=[self.event.id])
+        for client in (APIClient(), admin_client(self.customer), admin_client(make_vendor())):
+            self.assertIn(client.get(url, {'export': 'xlsx'}).status_code, (401, 403))
