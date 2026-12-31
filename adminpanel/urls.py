@@ -92,6 +92,7 @@ urlpatterns = [
     # section switches/order (adminpanel/homepage.py). Static segments are
     # declared before the <id> routes they would otherwise be read as.
     path('homepage', homepage.AdminHomepageView.as_view(), name='admin-homepage'),
+    path('homepage/festival', homepage.AdminFestivalView.as_view(), name='admin-homepage-festival'),
     path('homepage/sections', homepage.AdminHomepageSectionsView.as_view(), name='admin-homepage-sections'),
     path('homepage/sponsored', homepage.AdminSponsoredPlacementsView.as_view(), name='admin-homepage-sponsored'),
     path('homepage/sponsored-listings', homepage.AdminSponsoredListingsView.as_view(), name='admin-homepage-sponsored-listings'),

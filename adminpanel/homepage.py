@@ -76,6 +76,7 @@ from rest_framework.views import APIView
 from bookings.slots import today_ist
 
 from .auth import CsrfExemptSessionAuthentication, IsAdmin, detail
+from .festivals import clean_festival, festival_config
 from .image_info import image_size
 from .models import Settings
 from .sponsored import (
@@ -736,7 +737,9 @@ def build_public_homepage(settings_obj):
     config = homepage_config(settings_obj)
     enabled = {s['key'] for s in config['sections'] if s['enabled']}
     today = today_ist()
+    festival = festival_config(settings_obj)
     return {
+        'festival': festival if festival['enabled'] and festival['endDate'] >= today.isoformat() else None,
         'sections': [
             {k: s[k] for k in ('key', 'enabled', 'title', 'subtitle', 'limit') if k in s}
             for s in config['sections']
@@ -767,7 +770,7 @@ def public_cache_key(settings_obj=None):
         if settings_obj is not None else
         Settings.objects.filter(pk=1).values_list('homepage_revision', 'public_version').first()
     ) or (0, 0)
-    return f'homepage:v2:{stamp[0]}:{stamp[1]}:{today_ist().isoformat()}'
+    return f'homepage:v3:{stamp[0]}:{stamp[1]}:{today_ist().isoformat()}'
 
 
 class PublicHomepageView(APIView):
@@ -856,6 +859,7 @@ def admin_payload(settings_obj):
     venue_ratings = venue_ratings_map(venues)
     return {
         'revision': settings_obj.homepage_revision,
+        'festival': festival_config(settings_obj),
         'sections': config['sections'],
         'banners': banners,
         'sponsoredPlacements': admin_placements(settings_obj, today),
@@ -940,6 +944,23 @@ class AdminHomepageView(_HomepageAdminView):
 
     def get(self, request):
         return Response(admin_payload(Settings.load()))
+
+
+class AdminFestivalView(_HomepageAdminView):
+    def put(self, request):
+        body = self._body(request)
+        try:
+            festival = clean_festival(body.get('festival'))
+        except ValueError as error:
+            return detail(str(error), status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            settings_obj = _locked_settings()
+            if not _revision_ok(body, settings_obj):
+                return _stale(settings_obj)
+            settings_obj.homepage = {**(settings_obj.homepage or {}), 'festival': festival}
+            _saved(settings_obj, ['homepage'])
+            self._audit(request, 'Updated festival celebration', 'Homepage', festival['name'])
+        return Response(admin_payload(settings_obj))
 
 
 class AdminSponsoredPlacementsView(_HomepageAdminView):
